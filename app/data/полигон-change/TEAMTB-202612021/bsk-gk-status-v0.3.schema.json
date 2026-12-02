@@ -1,0 +1,141 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "bsk-gk-status-v0.3.schema.json",
+  "$comment": "УЧЕБНЫЙ ДОКУМЕНТ для полигона /change, задача TEAMTB-202612021. Операция вымышлена, АС БСК её не предоставляет. В общий репозиторий контрактов внешних систем не публикуется.",
+  "title": "АС БСК. Операция «Сведения о состоянии государственного контракта»",
+  "description": "Синхронная операция АС БСК: REST, метод POST, тело запроса и тело ответа — JSON в кодировке UTF-8. По идентификатору государственного контракта (ИГК) возвращает состояние контракта и срок его действия. Ошибка обработки запроса передаётся в теле ответа: status = 1 и текст в error. Повторный запрос с теми же данными допустим. Адрес операции и порядок авторизации сообщаются при подключении потребителя. Версия спецификации 0.3 от 27.11.2026.",
+  "$defs": {
+    "request": {
+      "title": "Запрос",
+      "type": "object",
+      "required": ["req1"],
+      "additionalProperties": false,
+      "properties": {
+        "req1": {
+          "description": "Параметры запроса",
+          "type": "object",
+          "required": ["igk_account"],
+          "additionalProperties": false,
+          "properties": {
+            "igk_account": {
+              "description": "Идентификатор государственного контракта (ИГК)",
+              "type": "string",
+              "pattern": "^[0-9]{1,25}$"
+            },
+            "check_date": {
+              "description": "Дата, на которую запрашивается состояние контракта, в формате ГГГГ-ММ-ДД. Не передана — состояние на текущую дату АС БСК",
+              "type": "string",
+              "format": "date"
+            }
+          }
+        }
+      },
+      "examples": [
+        {
+          "req1": {
+            "igk_account": "0000000000000000000000001"
+          }
+        },
+        {
+          "req1": {
+            "igk_account": "0000000000000000000000001",
+            "check_date": "2026-12-01"
+          }
+        }
+      ]
+    },
+    "response": {
+      "title": "Ответ",
+      "type": "object",
+      "required": ["status"],
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "description": "Результат обработки запроса: 0 — запрос обработан; 1 — ошибка обработки запроса",
+          "type": "integer",
+          "enum": [0, 1]
+        },
+        "error": {
+          "description": "Текст ошибки. Передаётся при status = 1",
+          "type": "string"
+        },
+        "gk": {
+          "$ref": "#/$defs/gk"
+        }
+      },
+      "if": {
+        "properties": {
+          "status": {
+            "const": 0
+          }
+        }
+      },
+      "then": {
+        "required": ["gk"]
+      },
+      "else": {
+        "required": ["error"]
+      },
+      "examples": [
+        {
+          "status": 0,
+          "gk": {
+            "igk_account": "0000000000000000000000001",
+            "state": "ACTIVE",
+            "state_date": "2025-03-14",
+            "end_date": "2027-12-31"
+          }
+        },
+        {
+          "status": 0,
+          "gk": {
+            "igk_account": "0000000000000000000000001",
+            "state": "TERMINATED",
+            "state_date": "2026-10-02",
+            "end_date": "2027-12-31"
+          }
+        },
+        {
+          "status": 0,
+          "gk": {
+            "igk_account": "0000000000000000000000001",
+            "state": "NOT_FOUND"
+          }
+        },
+        {
+          "status": 1,
+          "error": "Внутренняя ошибка обработки запроса"
+        }
+      ]
+    },
+    "gk": {
+      "title": "Сведения о государственном контракте",
+      "description": "Передаётся при status = 0",
+      "type": "object",
+      "required": ["igk_account", "state"],
+      "additionalProperties": false,
+      "properties": {
+        "igk_account": {
+          "description": "ИГК из запроса",
+          "type": "string",
+          "pattern": "^[0-9]{1,25}$"
+        },
+        "state": {
+          "description": "Состояние государственного контракта: ACTIVE — действует; COMPLETED — исполнен либо истёк срок действия; TERMINATED — расторгнут; NOT_FOUND — контракт с таким ИГК в АС БСК не найден",
+          "type": "string",
+          "enum": ["ACTIVE", "COMPLETED", "TERMINATED", "NOT_FOUND"]
+        },
+        "state_date": {
+          "description": "Дата, с которой действует состояние, в формате ГГГГ-ММ-ДД. При state = NOT_FOUND не передаётся",
+          "type": "string",
+          "format": "date"
+        },
+        "end_date": {
+          "description": "Дата окончания срока действия контракта в формате ГГГГ-ММ-ДД. Не передаётся, если срок не установлен, и при state = NOT_FOUND",
+          "type": "string",
+          "format": "date"
+        }
+      }
+    }
+  }
+}
