@@ -110,6 +110,7 @@ try:
     from kitcheck.checks.intc_algorithms import check_intc_algorithms  # noqa: E402 — 13.11
     from kitcheck.checks.method_function_contour import check_method_function_contour  # noqa: E402 — 14.11
     from kitcheck.checks.function_placement import check_function_placement  # noqa: E402 — 15.11
+    from kitcheck.checks.charset_names import check_charset_names  # noqa: E402 — 02.12
     from kitcheck.checks.card_deviation import DEVIATION_PREFIX  # noqa: E402 — 11.11
     from kitcheck.checks.task_tags import check_task_tags  # noqa: E402 — введена = тег
     from kitcheck.checks.task_tags import task_tags  # noqa: E402 — raw-оракул: введена = тег
@@ -153,6 +154,7 @@ except ImportError:  # импорт пакетом app.scripts.CI (тесты)
     from .kitcheck.checks.intc_algorithms import check_intc_algorithms  # type: ignore  # noqa: E402
     from .kitcheck.checks.method_function_contour import check_method_function_contour  # type: ignore  # noqa: E402
     from .kitcheck.checks.function_placement import check_function_placement  # type: ignore  # noqa: E402
+    from .kitcheck.checks.charset_names import check_charset_names  # type: ignore  # noqa: E402
     from .kitcheck.checks.card_deviation import DEVIATION_PREFIX  # type: ignore  # noqa: E402
     from .kitcheck.checks.task_tags import check_task_tags  # type: ignore  # noqa: E402
     from .kitcheck.checks.task_tags import task_tags  # type: ignore  # noqa: E402
@@ -1272,6 +1274,15 @@ def _kc_function_placement(ctx: "_KitCtx") -> Tuple[List[str], bool]:
     return _safe(lambda: check_function_placement(ctx.docs))
 
 
+def _kc_charset_names(ctx: "_KitCtx") -> Tuple[List[str], bool]:
+    """Сторож имён наборов символов в записи «Допустимый алфавит» (шаблон data-model.md, правило
+    «Стандартные наборы символов в типе «Строка»», ADR-006, 02.12.2026): имя вне перечня абзаца
+    «Обозначения» обзора модели данных части, имя набора со ссылкой, часть без перечня — ⚠. Только ⚠,
+    вердикт не меняет."""
+    rep, _ = _safe(lambda: (check_charset_names(ctx.docs)[0], True))
+    return rep, True
+
+
 def _kc_message_attribution_unchecked(ctx: "_KitCtx") -> Tuple[List[str], bool]:
     """Сторож приписки сообщения (FB-12 КК, kitcheck.checks.card_controls._fc_message_attribution) не
     выполнен: у карточного файла контролей страница не указана или на ней нет таблицы с
@@ -1740,6 +1751,7 @@ KIT_CHECKS: List[Check] = [
     Check("intc_algorithms", _kc_intc_algorithms, affects_verdict=False),
     Check("method_function_contour", _kc_method_function_contour, affects_verdict=False),
     Check("function_placement", _kc_function_placement, affects_verdict=True),
+    Check("charset_names", _kc_charset_names, affects_verdict=False),
     Check("table_labels", _kc_table_labels, affects_verdict=False),
     Check("mention_waived", _kc_mention_waived, affects_verdict=False),
     Check("message_attribution_unchecked", _kc_message_attribution_unchecked,

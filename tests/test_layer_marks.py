@@ -55,6 +55,7 @@ CORE_EXPLICIT = (
     "kitcheck/checks/intc_algorithms.py",  # сторож «в карточке внутреннего контракта нет алгоритма», 13.11
     "kitcheck/checks/method_function_contour.py",  # сторож контура функции метода, 14.11
     "kitcheck/checks/function_placement.py",  # сторож «префикс ID функции ↔ каталог ↔ имя файла», 15.11
+    "kitcheck/checks/charset_names.py",  # сторож имён наборов символов «Допустимый алфавит», 02.12
 )
 
 
