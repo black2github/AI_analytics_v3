@@ -125,7 +125,7 @@ def test_c3_core_boundaries_html_tag_attribute_path():
 
 def test_c3_source_needle_without_space_before_sign():
     m = cc.source_tag_mentions("<p>[КК_ВК] Адрес держателя карты > = значение</p>")
-    assert "адрес держателя карты" in m
+    assert any(k.startswith("[кк_вк] адрес держателя карты") for k in m)
 
 
 DEBT = ("# Матрица\n\n## Долги по ссылкам\n\n| FROM | — | Долг |\n|---|---|---|\n"

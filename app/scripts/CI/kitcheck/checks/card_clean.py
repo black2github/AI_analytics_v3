@@ -447,7 +447,8 @@ def _link_tails(text: str) -> List[Tuple[str, int, frozenset]]:
     return out
 
 
-def _starts_in_link(s: str, tails: List[Tuple[str, int, frozenset]], tag: str = "") -> bool:
+def _starts_in_link(s: str, tails: List[Tuple[str, int, frozenset]], tag: str = "",
+                    longer_names: Tuple[str, ...] = ()) -> bool:
     """Вхождение s начинается в названии ссылки. tag задан — в названии нет другого тега: тег в
     ссылке легитимно заменяется на ID карточки, но чужой тег — другая страница."""
     t = _norm_ws(tag)
@@ -456,7 +457,7 @@ def _starts_in_link(s: str, tails: List[Tuple[str, int, frozenset]], tag: str = 
             continue
         i = c.find(s)
         while i != -1:
-            if i < dl:
+            if i < dl and not any(c.startswith(name, i) for name in longer_names):
                 return True
             i = c.find(s, i + 1)
     return False
@@ -1058,20 +1059,45 @@ _SRC_MENTION_TAG_RE = re.compile(
 
 
 def source_tag_mentions(src_text: str) -> Dict[str, str]:
-    """Теговые упоминания источника К-32: {игла (норм.): «[ТЕГ] ядро» для отчёта}. Общий
+    """Теговые упоминания источника К-32: {полное имя (норм.): «[ТЕГ] ядро» для отчёта}. Общий
     разбор сторожа и подсчёта снятого заметкой об отклонении (card_deviation)."""
     plain = re.sub(r"<[^>]+>", " ", _SRC_BLOCK_END_RE.sub(
         "\n", _SRC_FRONTMATTER_RE.sub("", src_text, 1)))
-    mentions: Dict[str, str] = {}  # игла (норм.) -> «[ТЕГ] ядро» для отчёта
+    mentions: Dict[str, str] = {}
     for m in _SRC_MENTION_TAG_RE.finditer(plain):
         tail = plain[m.end():m.end() + 120]
         core = _mention_core(tail)
         if not core:
             continue
-        needle = _mention_needle(core)
         tag = plain[m.start():m.end()].strip()
-        mentions.setdefault(needle, re.sub(r"\s+", " ", f"{tag} {core}")[:70])
+        full = _norm_ws(_np(f"{tag} {core}"))
+        shown = re.sub(r"\s+", " ", f"{tag} {core}")[:70]
+        mentions.setdefault(full, shown)
     return mentions
+
+
+def _bare_mention(name: str, text: str) -> bool:
+    """Есть ли имя вне ссылки без тега непосредственно перед ним.
+
+    Совпадение начала имени внутри другого тегового упоминания не является дефейсом.
+    При этом отдельное голое вхождение того же имени остаётся видимым.
+    """
+    pos = text.find(name)
+    while pos != -1:
+        if not re.search(r"\[[А-ЯЁA-Z0-9_]{2,20}\]\s*$", text[:pos], re.I):
+            return True
+        pos = text.find(name, pos + 1)
+    return False
+
+
+def _unshadowed_mention(name: str, text: str, longer_names: Tuple[str, ...]) -> bool:
+    """Имя встречается самостоятельно, а не как начало другого полного имени."""
+    pos = text.find(name)
+    while pos != -1:
+        if not any(text.startswith(other, pos) for other in longer_names):
+            return True
+        pos = text.find(name, pos + 1)
+    return False
 
 
 _SEP_ROW_RE = re.compile(r"^\|[\s:|-]+\|?$")
@@ -1176,21 +1202,39 @@ def check_source_tag_mentions(card_text: str, src_text: str,
     report: List[str] = []
     ok = True
     owner_names: List[Tuple[str, str]] = []
-    for needle, shown in sorted(mentions.items()):
+    by_needle: Dict[str, List[Tuple[str, str]]] = {}
+    for full in mentions:
+        name = full.split("]", 1)[-1].strip()
+        by_needle.setdefault(_mention_needle(name), []).append((full, name))
+    for full, shown in sorted(mentions.items()):
+        name = full.split("]", 1)[-1].strip()
+        needle = _mention_needle(name)
+        peers = by_needle[needle]
+        collision = len(peers) > 1
+        longer_names = tuple(other_name for other, other_name in peers
+                             if other != full and other_name.startswith(name)
+                             and len(other_name) > len(name))
+        longer_tagged = tuple(other for other, _other_name in peers
+                              if other != full and other.startswith(full) and len(other) > len(full))
         if any(_norm_ws(t.split("]", 1)[-1]).startswith(needle)
                and r.rsplit("/", 1)[-1] in linked_names
                for t, r in titled_cards):
             continue  # имя существующей карточки, файл на неё ссылается
         # тег на месте: «[тег] игла» встречается вне ссылок или в ссылке
-        tagged = _norm_ws(shown.split("]")[0] + "] " + needle)
-        if tagged in card_nolinks or tagged in card_links:
+        tagged = full if collision else _norm_ws(shown.split("]")[0] + "] " + needle)
+        tagged_present = (_unshadowed_mention(tagged, card_nolinks, longer_tagged)
+                          or _unshadowed_mention(tagged, card_links, longer_tagged)) if collision else (
+                          tagged in card_nolinks or tagged in card_links)
+        if tagged_present:
             continue
-        if needle in card_links:
+        match_name = name if collision else needle
+        if not collision and match_name in card_links:
             continue  # оформлено ссылкой (тег в ссылке легитимно → ID)
         stag = shown.split("]")[0] + "]"
-        if _starts_in_link(tagged, tails) or _starts_in_link(needle, tails, stag):
+        if _starts_in_link(tagged, tails, longer_names=longer_tagged) or _starts_in_link(
+                match_name, tails, stag, longer_names):
             continue  # имя в ссылке, продолжение — за её границей
-        if needle in card_nolinks:
+        if _bare_mention(match_name, card_nolinks):
             moved_to = (_owner_name_cells(card_text, src_text, needle, tagged, call_texts)
                         if call_texts else "")
             if moved_to:
@@ -1202,7 +1246,7 @@ def check_source_tag_mentions(card_text: str, src_text: str,
                 "в карточке те же слова БЕЗ тега вне ссылки: тег — часть "
                 "дословного текста и трассировка; возврат тега + ссылка "
                 "на карточку или долг в матрице ✗ НИЖЕ ПОРОГА")
-        elif needle in foreign_zone and stag not in kit_tags:
+        elif full in foreign_zone and stag not in kit_tags:
             if waived is not None:
                 waived.append(("foreign-place", shown))
         elif export is not None and _label_tag(stag, kit_tags | export.title_tags, export):
