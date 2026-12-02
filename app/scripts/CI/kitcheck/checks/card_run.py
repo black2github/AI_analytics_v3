@@ -900,9 +900,15 @@ def _rc_source_comparison(fx: "_SourceCtx") -> Tuple[List[str], bool]:
         # К-32: анти-дефейс теговых упоминаний источника (пилот-2:
         # теги удалялись, чтобы увести упоминания от сторожа)
         sm_waived: List[Tuple[str, str]] = []
+        # З-3 (постановка «Точек» 2026-12-02): известные имена источника — title всех страниц
+        # группы: главной и дополнительных (confluence_page_ids главной и неглавных файлов)
+        sm_titles = [_frontmatter_title(src_text) or ""] + [
+            _frontmatter_title(_fs.read_text(p, encoding="utf-8", errors="replace")) or ""
+            for p, _o in _table_literal_extras(fx)]
         sm_report, sm_ok = check_source_tag_mentions(combined, src_text,
                                                      docs_root, fx.mention_export, sm_waived,
-                                                     call_texts=call_texts)
+                                                     call_texts=call_texts,
+                                                     known_titles=sm_titles)
         if sm_waived and fx.mention_waived is not None:
             try:
                 sm_rel = main_file.resolve().relative_to(docs_root.resolve()).as_posix()

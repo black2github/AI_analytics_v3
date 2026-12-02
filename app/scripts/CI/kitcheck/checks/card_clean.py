@@ -1055,36 +1055,105 @@ _SRC_BLOCK_END_RE = re.compile(r"</(?:td|th|tr|li|p)\s*>|<br\s*/?>", re.I)
 # ни разу, кроме четырёх склеек через ячейки HTML-таблиц ЦР. Карточный сторож упоминаний
 # (check_target_mentions) остаётся на _MENTION_TAG_RE.
 _SRC_MENTION_TAG_RE = re.compile(
-    r"\[(?=[^\]\n]*[А-ЯЁA-Z])[А-ЯЁA-Z0-9_]{2,20}\][^\S\n]+(?=[«\"(А-ЯЁA-Z])")
+    r"\[(?=[^\]\n]*[А-ЯЁA-Z])[А-ЯЁA-Z0-9_]{2,20}\](?:[^\S\n]|[\x02\x03])+(?=[«\"(А-ЯЁA-Z])")
+# Граница текста ссылки источника (замечание З-1, постановка «Точек» 2026-12-02): до замены
+# HTML-тегов пробелами открытие ссылки (<a …>, «[» markdown-ссылки) и её закрытие (</a>, «]»
+# с адресом) помечаются служебными знаками. Метки в разборе тега равны пробелу — прежде тег
+# ссылки и был пробелом; адрес markdown-ссылки в плоский текст не идёт. Тег внутри текста
+# ссылки — ядро кончается на её закрытии, а не по хвосту в 120 знаков: «<a>[КК_ЛК] Справочник
+# иерархии типов лимитов</a> есть запись» и «… существует запись» — одно упоминание, а не два
+# с хвостами (ложная группа с общим началом и ⚠ «не найдено» при ссылке в карточке). Пустое ядро
+# по границе (текст ссылки — один тег) — ядро по-прежнему из хвоста за ссылкой: упоминание,
+# которое находилось до правки, молча не исчезает. Признак — разметка ссылки, слов нет.
+_SRC_LINK_OPEN, _SRC_LINK_CLOSE = "\x02", "\x03"
+_SRC_A_OPEN_RE = re.compile(r"<a\b[^>]*>", re.I)
+_SRC_A_CLOSE_RE = re.compile(r"</a\s*>", re.I)
+
+
+def _mark_source_links(text: str) -> str:
+    """Метки границ текста ссылок источника: markdown [название](адрес) → метка + название +
+    метка (адрес снимается), <a …> и </a> → метки."""
+    parts: List[str] = []
+    last = 0
+    for start, end, disp in _link_spans(text):
+        parts += [text[last:start], _SRC_LINK_OPEN, disp, _SRC_LINK_CLOSE]
+        last = end + 1
+    parts.append(text[last:])
+    return _SRC_A_CLOSE_RE.sub(_SRC_LINK_CLOSE, _SRC_A_OPEN_RE.sub(_SRC_LINK_OPEN, "".join(parts)))
+
+
+def _unmark(s: str) -> str:
+    return s.replace(_SRC_LINK_OPEN, " ").replace(_SRC_LINK_CLOSE, " ")
 
 
 def source_tag_mentions(src_text: str) -> Dict[str, str]:
     """Теговые упоминания источника К-32: {полное имя (норм.): «[ТЕГ] ядро» для отчёта}. Общий
     разбор сторожа и подсчёта снятого заметкой об отклонении (card_deviation)."""
-    plain = re.sub(r"<[^>]+>", " ", _SRC_BLOCK_END_RE.sub(
-        "\n", _SRC_FRONTMATTER_RE.sub("", src_text, 1)))
+    plain = re.sub(r"<[^>]+>", " ", _mark_source_links(_SRC_BLOCK_END_RE.sub(
+        "\n", _SRC_FRONTMATTER_RE.sub("", src_text, 1))))
     mentions: Dict[str, str] = {}
     for m in _SRC_MENTION_TAG_RE.finditer(plain):
         tail = plain[m.end():m.end() + 120]
-        core = _mention_core(tail)
+        core = ""
+        sep = plain[m.start():m.end()]
+        if (plain.rfind(_SRC_LINK_OPEN, 0, m.start()) > plain.rfind(_SRC_LINK_CLOSE, 0, m.start())
+                and _SRC_LINK_CLOSE not in sep):
+            close = tail.find(_SRC_LINK_CLOSE)
+            if close != -1:
+                core = _mention_core(_unmark(tail[:close]))
+        if not core:
+            core = _mention_core(_unmark(tail))
         if not core:
             continue
-        tag = plain[m.start():m.end()].strip()
+        tag = _unmark(sep).strip()
         full = _norm_ws(_np(f"{tag} {core}"))
         shown = re.sub(r"\s+", " ", f"{tag} {core}")[:70]
         mentions.setdefault(full, shown)
     return mentions
 
 
-def _bare_mention(name: str, text: str) -> bool:
-    """Есть ли имя вне ссылки без тега непосредственно перед ним.
+# Экранированный тег карточки (замечание З-2): «\[КК_ВК\]» в markdown отображается как «[КК_ВК]»
+# — при сравнении упоминаний это тот же тег. Снимается после разбора ссылок, чтобы раскрытые
+# скобки не ломали баланс названия ссылки «[CTL-078 \[КК_ВК\] Контроли заявки (back)](…)».
+_ESCAPED_TAG_RE = re.compile(r"\\\[((?=[^\]\n]*[А-ЯЁA-Z])[А-ЯЁA-Z0-9_]{2,20})\\\]")
 
-    Совпадение начала имени внутри другого тегового упоминания не является дефейсом.
-    При этом отдельное голое вхождение того же имени остаётся видимым.
+
+def _unescape_tags(s: str) -> str:
+    return _ESCAPED_TAG_RE.sub(r"[\1]", s)
+
+
+_TAG_BEFORE_RE = re.compile(r"(\[[А-ЯЁA-Z0-9_]{2,20}\])\s*$", re.I)
+
+
+def _src_title(src_text: str) -> Optional[str]:
+    """title frontmatter страницы-источника (YAML-кавычки сняты)."""
+    fm = _SRC_FRONTMATTER_RE.match(src_text or "")
+    m = re.search(r"^title:[ \t]*(.+?)[ \t]*\r?$", fm.group(0), re.M) if fm else None
+    if not m:
+        return None
+    v = m.group(1)
+    if len(v) > 1 and v[0] == v[-1] and v[0] in "'\"":
+        v = v[1:-1].replace("''", "'") if v[0] == "'" else v[1:-1]
+    return v or None
+
+
+def _bare_mention(name: str, text: str, known: frozenset = frozenset()) -> bool:
+    """Есть ли имя вне ссылки без тега источника непосредственно перед ним.
+
+    Тег перед вхождением оправдывает его, только если источник сам знает имя «[этот тег] …», и
+    текст карточки с этой позиции начинается с этого имени (known — нормальные формы теговых
+    упоминаний тела источника и title его страниц): совпадение начала имени внутри теговых
+    упоминаний соседей по группе с общим началом (FB-48) — не дефейс. Тег, которого у этих слов
+    в источнике нет, — подмена тега: вхождение голое, ✗ как до правки FB-48 (замечание З-3,
+    постановка «Точек» 2026-12-02). Отдельное голое вхождение того же имени остаётся видимым.
     """
     pos = text.find(name)
     while pos != -1:
-        if not re.search(r"\[[А-ЯЁA-Z0-9_]{2,20}\]\s*$", text[:pos], re.I):
+        m = _TAG_BEFORE_RE.search(text[:pos])
+        if not m:
+            return True
+        tag = _norm_ws(m.group(1)) + " "
+        if not any(k.startswith(tag) and text.startswith(k[len(tag):], pos) for k in known):
             return True
         pos = text.find(name, pos + 1)
     return False
@@ -1149,7 +1218,8 @@ def check_source_tag_mentions(card_text: str, src_text: str,
                               docs_root: Optional[Path] = None,
                               export=None,
                               waived: Optional[List[Tuple[str, str]]] = None,
-                              call_texts: Optional[List[Tuple[str, str]]] = None
+                              call_texts: Optional[List[Tuple[str, str]]] = None,
+                              known_titles: Optional[List[str]] = None
                               ) -> Tuple[List[str], bool]:
     """К-32: каждое теговое упоминание источника — в карточке с тегом
     или ссылкой; слова без тега вне ссылки = дефейс (✗), отсутствие —
@@ -1182,12 +1252,21 @@ def check_source_tag_mentions(card_text: str, src_text: str,
 
     Постановка 2026-11-18 (класс А, шаг 2.57 КК): у базового контракта с карточками вызова
     (call_texts, ключ --call) голые слова — имя параметра владельца целыми ячейками, упоминание
-    с тегом — в карточке вызова (_owner_name_cells): строка i вместо дефейса."""
+    с тегом — в карточке вызова (_owner_name_cells): строка i вместо дефейса.
+
+    Постановка 2026-12-02 (замечания З-1…З-3 к правке FB-48): ядро упоминания внутри текста
+    ссылки источника кончается на её границе (source_tag_mentions); экранированный тег карточки
+    равен неэкранированному; чужой тег перед словами оправдывает вхождение, только если источник
+    знает имя «[этот тег] …» — упоминание тела или title страницы-источника. known_titles — title
+    всех страниц группы (главной и дополнительных из confluence_page_ids); не передан — title
+    главной страницы из frontmatter src_text."""
     mentions = source_tag_mentions(src_text)
     if not mentions:
         return [], True
-    card_nolinks = _norm_ws(_np(_blank_md_links(card_text)))
-    card_links = _norm_ws(_np(_md_link_texts(card_text)))
+    card_nolinks = _norm_ws(_np(_unescape_tags(_blank_md_links(card_text))))
+    card_links = _norm_ws(_np(_unescape_tags(_md_link_texts(card_text))))
+    titles = known_titles if known_titles is not None else [_src_title(src_text) or ""]
+    known = frozenset(mentions) | frozenset(_norm_ws(_np(t)) for t in titles if t)
     tails = _link_tails(card_text)
     kit_tags = kit_title_tags(docs_root) if docs_root is not None else frozenset()
     foreign_zone: set = set()
@@ -1234,7 +1313,7 @@ def check_source_tag_mentions(card_text: str, src_text: str,
         if _starts_in_link(tagged, tails, longer_names=longer_tagged) or _starts_in_link(
                 match_name, tails, stag, longer_names):
             continue  # имя в ссылке, продолжение — за её границей
-        if _bare_mention(match_name, card_nolinks):
+        if _bare_mention(match_name, card_nolinks, known):
             moved_to = (_owner_name_cells(card_text, src_text, needle, tagged, call_texts)
                         if call_texts else "")
             if moved_to:
