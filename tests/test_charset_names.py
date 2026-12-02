@@ -101,7 +101,47 @@ def test_bold_lowercase_title_without_colon_is_not_record(tmp_path):
 
 
 def test_report_shows_quoted_symbol_as_written():
-    assert bad_of("цифры, дефис (`-`)") == ["дефис (`-`)"]
+    assert bad_of("цифры, Латиница (`A-Z`)") == ["Латиница (`A-Z`)"]
+
+
+# Отдельный символ с названием перед скобками — оба порядка равнозначны (решение владельца 02.12,
+# постановка «Точек» «отдельный символ с названием перед скобками»): признак по форме, голова не разбирается.
+
+@pytest.mark.parametrize("cell", [
+    "дефис (`-`), пробел (` `), запятая (`,`)",                     # три формы с КК
+    "дефис ('-')",
+    "дефис («-»)",
+    "дефис (\"-\")",
+    "круглые скобки (`(`, `)`)",                                   # несколько символов
+    "скобки ('(' , ')')",
+    "амперсанд (`&amp;`)",                                         # HTML-сущность — один знак
+    "звёздочка (`\\*`)",                                         # экранирование markdown — один знак
+    "`-` (дефис)",                                                 # прежний порядок
+    "русские буквы, дефис (`-`),<br>**то** проверка пройдена",
+])
+def test_symbol_with_name_before_parens_silent(cell):
+    assert bad_of(cell) == []
+
+
+@pytest.mark.parametrize("cell, name", [
+    ("Латиница (`A-Z`)", "Латиница (`A-Z`)"),                      # в кавычках не один знак
+    ("дефис", "дефис"),                                            # символа в кавычках нет
+    ("дефис (минус)", "дефис (минус)"),
+    ("дефис (`-` и подобные)", "дефис (`-` и подобные)"),          # в скобках текст
+    ("дефис (`-`) короткий", "дефис (`-`) короткий"),              # текст после скобок
+    ("дефис (`-`) (`+`)", "дефис (`-`) (`+`)"),                    # две пары скобок
+    ("дефис (``)", "дефис (``)"),                                  # пустые кавычки
+    ("Латиница", "Латиница"),
+])
+def test_symbol_with_name_before_parens_still_warns(cell, name):
+    assert bad_of(cell) == [name]
+
+
+def test_declared_name_with_symbol_gloss_stays_ok():
+    els = elements("Цифры (`0`)")
+    assert [classify(el, DECL) for el, _l, _s in els] == ["ok"]
+    linked = elements("[Цифры (`0`)](x.md)")
+    assert [(classify(el, DECL), link) for el, link, _s in linked] == [("ok", True)]
 
 
 def test_list_form_under_record_stops_at_same_level_item(tmp_path):

@@ -71,7 +71,19 @@ _LINK_RE = re.compile(r"\[([^\]]*)\]\(([^)]*)\)")
 _HEAD_RE = re.compile(r"^(#{1,6})\s+(.*)$")
 _LIST_ITEM_RE = re.compile(r"^(\s*)[-*+]\s+(.*)$")
 _PUA = 0xE000  # вырезанный символ в кавычках — знак частной области (не буква), номер — индекс
+_PUA_N = 0xF000  # то же для кавычек не с одним знаком («`A-Z`»): отдельный блок, номер тот же
 _PUA_RE = re.compile("[-]")
+
+
+# отдельный символ с пояснением перед скобками («дефис (`-`)», «круглые скобки (`(`, `)`)»; решение
+# владельца 02.12: оба порядка равнозначны): одна пара скобок верхнего уровня до конца элемента, в скобках
+# только символы в кавычках по одному знаку, запятые и пробелы. По форме — голова не разбирается.
+_SYMBOL_GLOSS_RE = re.compile(r"^[^()]*\(\s*[\ue000-\uefff](?:[\s,]*[\ue000-\uefff])*[\s,]*\)\s*$")
+
+
+def _pua_index(ch: str) -> int:
+    o = ord(ch)
+    return o - (_PUA_N if o >= _PUA_N else _PUA)
 
 
 def norm(s: str) -> str:
@@ -175,7 +187,7 @@ def elements(record: str) -> List[Tuple[str, bool, str]]:
 
     def _cut(m):
         quoted.append(m.group(0))
-        return chr(_PUA + len(quoted) - 1)
+        return chr((_PUA if len(m.group(0)) == 3 else _PUA_N) + len(quoted) - 1)
 
     s = _QUOTED_RE.sub(_cut, s)
     e = _SENT_END_RE.search(s)
@@ -191,7 +203,7 @@ def elements(record: str) -> List[Tuple[str, bool, str]]:
             link = _LINK_RE.search(el)
             txt = _LINK_RE.sub(lambda m: m.group(1), el).strip().strip("*_").strip()
             if txt:
-                shown = _PUA_RE.sub(lambda m: quoted[ord(m.group(0)) - _PUA], txt)
+                shown = _PUA_RE.sub(lambda m: quoted[_pua_index(m.group(0))], txt)
                 out.append((txt, bool(link), shown))
         if stop:
             break
@@ -210,6 +222,8 @@ def classify(el: str, declared: List[str]) -> str:
     names = {norm(n) for n in declared}
     if norm(el) in names or norm(head) in names:
         return "ok"
+    if _SYMBOL_GLOSS_RE.match(el):
+        return "skip"
     return "bad"
 
 
