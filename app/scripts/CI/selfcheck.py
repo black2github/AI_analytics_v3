@@ -1444,7 +1444,8 @@ def _kc_config_params(ctx: "_KitCtx") -> Tuple[List[str], bool]:
     docs, = ctx.docs,
     report: List[str] = []
     all_ok = True
-    rep, ok = _safe(ld.check_config_params, docs)
+    rep, ok = _safe(ld.check_config_params, docs,
+                    ctx.catalog if ctx.catalog is not None else canon_catalog_path())
     all_ok = all_ok and ok
     if not ok:
         report.append("✗ настраиваемые параметры:")

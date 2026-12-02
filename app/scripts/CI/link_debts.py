@@ -60,6 +60,7 @@
 # Мягкий гейт: код 0 и отчёт; --strict — код 2 при нарушениях.
 
 import argparse
+import json
 import re
 import sys
 from pathlib import Path
@@ -1051,30 +1052,185 @@ def check(matrix_path: Path, docs_root: Path,
 # kitcheck/checks/review_guards.py (FB-39 КК, 2026-10-28)
 _OQ_NUM_RE = OQ_ENTRY_RE
 
-# Настраиваемые параметры: упоминание «[Настраиваемые параметры]
-# <сервис>.<ключ>» в документах комплекта требует строки с этим ключом в
-# разделе параметров data-model/dictionaries.md (conventions §5.2 —
-# параметры фиксируются вместе со значениями; инцидент src-locks
-# 2026-08-15: h2h_in_path/h2h_path_polling_time упоминались агентом и
-# процессом, в справочнике отсутствовали, долг не заводился).
+# Настраиваемые параметры: собственный ключ документируется в разделе параметров
+# применимой модели данных; ключ другого сервиса подтверждается адресным долгом
+# или записью внешней зависимости. Совпадение слов вне этих домов не засчитывается.
 # пробелы вокруг точки допускаются: «БлокН2Н .h2h_out_path» — дефект
 # набора источника прятал третий параметр от сторожа (src-locks)
 _PARAM_MENTION_RE = re.compile(
-    r"Настраиваемые параметры\W{0,4}\s+[\w-]+(?:\.[\w-]+)*\s*\.\s*(\w+)")
+    r"Настраиваемые параметры\W{0,4}\s+([\w-]+(?:\.[\w-]+)*)\s*\.\s*(\w+)")
 
 
-def check_config_params(docs_root: Path) -> Tuple[List[str], bool]:
-    dicts = docs_root / "srs" / "data-model" / "dictionaries.md"
-    dict_text = (_fs.read_text(dicts, encoding="utf-8", errors="replace")
-                 if dicts.is_file() else "")
+def _config_catalog(path: Optional[Path]) -> List[dict]:
+    if path is None:
+        tool_dir = Path(__file__).resolve().parent
+        path = tool_dir.parent / "services.json" if tool_dir.name == "tools" else None
+    if path is None or not path.is_file():
+        return []
+    try:
+        data = json.loads(_fs.read_text(path, encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return [row for row in data if isinstance(row, dict) and row.get("code")]
+
+
+def _config_aliases(row: dict) -> set:
+    name = (row.get("name") or "").strip()
+    tag = re.match(r"^\[([^]]+)\]\s*", name)
+    names = {row.get("code") or "", row.get("key") or "", name}
+    if tag:
+        names.update((tag.group(1), name[tag.end():]))
+    return {_norm(s) for s in names if s}
+
+
+def _config_owner(label: str, catalog: List[dict]) -> Optional[str]:
+    matches = {row["code"] for row in catalog if _norm(label) in _config_aliases(row)}
+    return next(iter(matches)) if len(matches) == 1 else None
+
+
+def _config_sections(text: str, heading: str) -> List[Tuple[str, str]]:
+    """Только содержимое H2 с указанным именем; соседние разделы не засчитываются."""
+    lines = text.splitlines()
+    starts = [(i, _norm(m.group(1))) for i, line in enumerate(lines)
+              if (m := re.match(r"^##\s+(.+)$", line))]
+    prefix = re.compile(r"^\[?" + re.escape(heading) + r"\]?(?:\s|:|$)")
+    return [(title, "\n".join(lines[start + 1:starts[n + 1][0] if n + 1 < len(starts) else len(lines)]))
+            for n, (start, title) in enumerate(starts) if prefix.match(title)]
+
+
+def _config_rows(section: str):
+    """(заголовки, ячейки) только из таблиц раздела, без прозы и соседних таблиц."""
+    headers = None
+    for line in section.splitlines():
+        if not line.lstrip().startswith("|"):
+            headers = None
+            continue
+        cells = [c.strip() for c in split_cells(line.strip().strip("|"))]
+        if all(re.fullmatch(r":?-{3,}:?", c) for c in cells):
+            continue
+        if headers is None:
+            headers = [_norm(c) for c in cells]
+        else:
+            yield headers, cells
+
+
+def _config_models(docs_root: Path, consumer: Path, text: str) -> List[Path]:
+    srs = docs_root / "srs"
+    out = [srs / "data-model" / "dictionaries.md"]
+    try:
+        rel = consumer.relative_to(srs)
+    except ValueError:
+        rel = Path()
+    if len(rel.parts) > 1 and rel.parts[0] != "data-model":
+        out.append(srs / rel.parts[0] / "data-model" / "dictionaries.md")
+    # Ссылка из карточки на общую модель другой части делает её применимой;
+    # без ссылки одинаковый ключ в посторонней части не снимает нарушение.
+    for target in re.findall(r"\]\(([^)#]*dictionaries\.md)(?:#[^)]*)?\)", text):
+        try:
+            path = (consumer.parent / target).resolve()
+            parts = path.relative_to(srs.resolve()).parts
+        except ValueError:
+            continue
+        if (len(parts) in (2, 3) and parts[-2:] == ("data-model", "dictionaries.md")
+                and path not in out):
+            out.append(path)
+    return [path for path in out if path.is_file()]
+
+
+def _config_key(text: str, key: str) -> bool:
+    return bool(re.search(r"(?<![\w-])" + re.escape(key) + r"(?![\w-])", text))
+
+
+def _own_config_row(models: List[Path], label: str, key: str,
+                    owner: Optional[str], catalog: List[dict]) -> bool:
+    for model in models:
+        text = _fs.read_text(model, encoding="utf-8", errors="replace")
+        for title, section in _config_sections(text, "настраиваемые параметры"):
+            # При неизвестном каталоге собственность набора подтверждает заголовок
+            # модели. Одна строка с тем же кодом под общим заголовком не достаточна.
+            section_set = _norm(re.sub(r"^\W*настраиваемые параметры\W*", "",
+                                       title.replace("[", " ").replace("]", " ")))
+            if section_set:
+                if section_set != _norm(label) and (owner is None or
+                        _config_owner(section_set, catalog) != owner):
+                    continue
+            elif owner is None:
+                continue
+            for headers, cells in _config_rows(section):
+                code = next((i for i, h in enumerate(headers) if h in ("параметр", "код", "ключ")), None)
+                value = next((i for i, h in enumerate(headers) if h == "значение"), None)
+                purpose = next((i for i, h in enumerate(headers) if h in ("назначение", "описание")), None)
+                if (None not in (code, value, purpose) and max(code, value, purpose) < len(cells)
+                        and cells[code].strip("` ") == key
+                        and cells[value].strip() not in ("", "—", "-")
+                        and cells[purpose].strip() not in ("", "—", "-")):
+                    return True
+    return False
+
+
+def _external_config_row(models: List[Path], label: str, key: str,
+                         consumer_id: str, owner: str, catalog: List[dict]) -> bool:
+    aliases = next((_config_aliases(row) for row in catalog if row["code"] == owner), set())
+    for model in models:
+        text = _fs.read_text(model, encoding="utf-8", errors="replace")
+        for _title, section in _config_sections(text, "справочники и сущности платформы"):
+            for headers, cells in _config_rows(section):
+                idx = {h: i for i, h in enumerate(headers)}
+                positions = [idx.get(h) for h in ("id", "справочник", "где ведётся", "использование в сервисе")]
+                if None in positions or max(positions) >= len(cells):
+                    continue
+                ident, name, maintained, use = (cells[i] for i in positions)
+                if (re.fullmatch(r"EXT-\d+", ident) and
+                        _norm(name) in {_norm(label), _norm(f"[Настраиваемые параметры] {label}")} and
+                        _norm(maintained) in aliases and
+                        _config_key(use, key) and _config_key(use, consumer_id)):
+                    return True
+    return False
+
+
+def _external_config_debt(matrix: str, label: str, key: str,
+                          consumer_id: str, owner: str) -> bool:
+    wanted = _norm(f"[Настраиваемые параметры] {label}")
+    for _line, raw, cells in _debt_section_lines(matrix):
+        if _closed_debt(cells) or issue_closed(raw):
+            continue
+        found = _DEBT_RE.search(raw)
+        debt_owner = _OWNER_RE.search(raw)
+        if (found and debt_owner and consumer_id in _expand_from(cells[0])
+                and found.group(1).lower() == "data-model"
+                and _norm(found.group(2) or "") == wanted
+                and debt_owner.group(1) == owner
+                and _config_key(raw[debt_owner.end():], key)):
+            return True
+    return False
+
+
+def check_config_params(docs_root: Path,
+                        catalog_path: Optional[Path] = None) -> Tuple[List[str], bool]:
+    catalog = _config_catalog(catalog_path)
+    own = _own_service(docs_root)
+    matrix_path = docs_root / "traceability-matrix.md"
+    matrix = (_fs.read_text(matrix_path, encoding="utf-8", errors="replace")
+              if matrix_path.is_file() else "")
     missing: Dict[str, List[str]] = {}
     for p in docs_root.rglob("*.md"):
         if "data-model" in p.parts:
             continue
         text = _fs.read_text(p, encoding="utf-8", errors="replace")
         for m in _PARAM_MENTION_RE.finditer(text):
-            key = m.group(1)
-            if key not in dict_text:
+            label, key = m.groups()
+            owner = _config_owner(label, catalog)
+            models = _config_models(docs_root, p, text)
+            ident = re.search(r"^id:\s*['\"]?([\w.-]+)", text[:800], re.M)
+            consumer_id = ident.group(1) if ident else ""
+            if owner is not None and owner != own:
+                confirmed = bool(consumer_id) and (
+                    _external_config_row(models, label, key, consumer_id, owner, catalog)
+                    or _external_config_debt(matrix, label, key, consumer_id, owner))
+            else:
+                confirmed = _own_config_row(models, label, key,
+                                            owner if owner == own else None, catalog)
+            if not confirmed:
                 missing.setdefault(key, []).append(p.name)
     if missing:
         return [f"настраиваемые параметры без строки в dictionaries "
@@ -1327,6 +1483,9 @@ def main() -> int:
     ap.add_argument("--docs", type=Path, required=True,
                     help="корень docs/ комплекта")
     ap.add_argument("--strict", action="store_true")
+    ap.add_argument("--catalog", type=Path, default=None,
+                    help="каталог сервисов services.json для определения владельца параметра; "
+                         "по умолчанию — _meta/services.json рядом с прибором")
     ap.add_argument("--close", metavar="FROM-ID",
                     help="закрыть долг без цели от этого ID: удалить его строку из раздела долгов "
                          "и напечатать её с датой и основанием; остальные байты файла не меняются")
@@ -1369,7 +1528,7 @@ def main() -> int:
         args.docs.parent / "feedback.md")
     report.extend(fb_report)
     ok = ok and fb_ok
-    cp_report, cp_ok = check_config_params(args.docs)
+    cp_report, cp_ok = check_config_params(args.docs, args.catalog)
     report.extend(cp_report)
     ok = ok and cp_ok
     for ln in report:

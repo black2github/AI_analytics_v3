@@ -222,7 +222,8 @@ def test_config_param_present_ok(tmp_path):
     make(docs / "srs/agents/chd-01.md",
          "Значение параметра [Настраиваемые параметры] БлокН2Н.h2h_in_path\n")
     make(docs / "srs/data-model/dictionaries.md",
-         "## Настраиваемые параметры\n\n| h2h_in_path | |\n")
+         "## [Настраиваемые параметры] БлокН2Н\n\n| Параметр | Значение | Назначение |\n"
+         "|---|---|---|\n| h2h_in_path | /in | Путь входящих файлов |\n")
     report, ok = check_config_params(docs)
     assert ok and not report
 
