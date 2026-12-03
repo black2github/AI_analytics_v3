@@ -61,7 +61,12 @@
 #      ID вида, который ведёт реестр матрицы, без строки в матрице; с
 #      прогона TEAMTB-202610281 (28.10, 9 новых блокеров гейта из одного
 #      файла) — markdown-ссылки постановки `tasks/<JIRA-ID>.md`, битые (путь
-#      от корня, а файл в tasks/) или ведущие вне репозитория (канон).
+#      от корня, а файл в tasks/) или ведущие вне репозитория (канон); с
+#      прогона TEAMTB-202612021 (03.12, новая карточка вызова списана с
+#      соседней: поле `version`, прежнее название раздела) — форма карточек,
+#      СОЗДАННЫХ в заходе: устаревшее `version` и поля шапки вне схемы типа,
+#      у карточки вызова — признаки ⚠ состава (`call_algorithms`); изменённые
+#      карточки не смотрятся — заход их к шаблону попутно не приводит.
 #      Замечания, код 0; гейт — скилл («пока есть замечания — не сдавать»).
 #
 # ОГРАНИЧИТЕЛИ. Утилита read-only: в репозитории ничего не меняет, пишет в
@@ -106,6 +111,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import link_debts as ld  # noqa: E402
 import selfcheck as sc  # noqa: E402
 import transfer_gate as tg  # noqa: E402
+try:  # форма созданной карточки (--check, п. 9): те же проверки, что гоняет selfcheck по комплекту
+    from kitcheck.checks import call_algorithms as _call_form  # noqa: E402
+    from kitcheck.checks.content import frontmatter_schema_issues as _fm_schema_issues  # noqa: E402
+except ImportError:  # импорт пакетом app.scripts.CI (тесты)
+    from .kitcheck.checks import call_algorithms as _call_form  # type: ignore  # noqa: E402
+    from .kitcheck.checks.content import frontmatter_schema_issues as _fm_schema_issues  # type: ignore  # noqa: E402
 
 FACTS_LIMIT = 200
 
@@ -1098,7 +1109,54 @@ def check_report(report_text: str, repo: Optional[Path] = None, base: Optional[s
             #    и ведущие вне репозитория (на канон ../docs-o2new) — прогон 28.10,
             #    TEAMTB-202610281: 9 новых блокеров CORE-06 гейта из одного файла
             notes.extend(_task_links_notes(Path(data["kit"]), data))
+            # 9. форма карточек, созданных в заходе: selfcheck по комплекту показывает
+            #    прежнюю форму общим счётчиком («13 карточек» вместо «12»), и новая
+            #    карточка, списанная с соседней, читается как прежний срез (прогон
+            #    03.12, TEAMTB-202612021: CALL-EXT-014 с полем version и прежним
+            #    названием раздела)
+            notes.extend(_created_form_notes(Path(data["kit"]), data))
     return notes
+
+
+def _created_form_notes(kit: Path, data: dict) -> List[str]:
+    """--check, п. 9: карточка, созданная в заходе, пишется по шаблону типа — находки формы
+    у неё не «прежний срез комплекта», а дефект захода. Смотрятся только файлы дельты со
+    статусом «создан»: изменённые карточки заход к шаблону попутно не приводит, их прежняя
+    форма замечанием не считается. Признаки — те же, что у selfcheck: состав шапки
+    (`frontmatter_schema_issues`: устаревшее `version`, поля вне схемы типа) и, у карточки
+    вызова, признаки ⚠ состава (`call_algorithms.analyse`)."""
+    bad: List[str] = []
+    for f in data["files"]:
+        if f["action"] != "создан" or not f["in_kit"] or f["kind"] != "card":
+            continue
+        p = kit / f["path"]
+        if not p.is_file():
+            continue
+        what: List[str] = []
+        fm = sc.read_frontmatter(p) or {}
+        extra, has_version = _fm_schema_issues(fm)
+        if has_version:
+            what.append("поле шапки `version` (в новых карточках не используется)")
+        if extra:
+            what.append("поля шапки вне схемы типа: " + ", ".join(f"`{k}`" for k in extra))
+        if str(fm.get("type", "")).strip().strip("'\"") == "contract-call":
+            try:
+                res = _call_form.analyse(p.read_text(encoding="utf-8", errors="replace"))
+            except OSError:
+                res = {}
+            for key, mark, label, _hint in _call_form._SIGNS:
+                hits = res.get(key) or []
+                if mark == "⚠" and hits:
+                    rows = ", ".join(str(n) for n, _w in hits[:5] if n) + (", …" if len(hits) > 5 else "")
+                    what.append(label + (f" (строки {rows})" if rows else ""))
+        if what:
+            bad.append(f"`{f['path']}`" + (f" ({f['id']})" if f["id"] else "") + ": " + "; ".join(what))
+    if not bad:
+        return []
+    return ["созданные в заходе карточки с находками формы: " + " | ".join(bad)
+            + " — новая карточка пишется по шаблону типа (`_meta/templates/<тип>.md`): состав "
+            "разделов, их названия и поля шапки — из шаблона, прежняя форма соседних карточек "
+            "комплекта в неё не переносится; исправь карточку и пересобери отчёт"]
 
 
 # план против дельты (--check, п. 6): обещания постановки — строки «Действий по

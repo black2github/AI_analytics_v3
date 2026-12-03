@@ -587,3 +587,70 @@ def test_main_one_folder_unknown_folder_is_launch_error(tmp_path, capsys):
     assert all(p.read_bytes() == b for p, b in snap.items())
     assert er.main(["--repo", str(repo), "--write", "--as", "abc/"]) == 0
     assert er.main(["--repo", str(repo), "--check", "--as", "abc"]) == 0
+
+
+# ---------------------------------------------------------------- блок «Приложенные артефакты»
+
+ATT_NOTE = "схема или спецификация структуры в files/ без блока «Приложенные артефакты»"
+ATT_BLOCK = ("\n## Приложенные артефакты\n\n| Файл | Происхождение | Роль |\n|---|---|---|\n"
+             "| [op.xsd](files/op.xsd) | получен от команды АС, 2026-11-27, версия 0.3 | нормативная схема (структура) |\n")
+
+
+def att_repo(tmp_path: Path, body_add: str, files: dict) -> Path:
+    """Чистая папка АС; к карточке 001 дописан текст body_add, в папку положены файлы."""
+    repo = clean_repo(tmp_path)
+    p = repo / "abc/extint-abc-001-op.md"
+    w(p, p.read_text(encoding="utf-8") + body_add)
+    for rel, content in files.items():
+        w(repo / "abc" / rel, content)
+    return repo
+
+
+def test_schema_in_files_without_attachments_block_warned(tmp_path):
+    """Прогон 03.12: схема владельца записана строкой «Документация», блока нет."""
+    repo = att_repo(tmp_path, "\nДокументация: [op.xsd](files/op.xsd) (получена от команды АС).\n",
+                    {"files/op.xsd": "<xs:schema/>"})
+    t = text(repo)
+    assert ATT_NOTE in t and "abc/extint-abc-001-op.md: files/op.xsd" in t, t
+
+
+def test_schema_in_files_with_attachments_block_silent(tmp_path):
+    """Несрабатывание: блок есть — в том числе при второй ссылке на схему из текста карточки."""
+    repo = att_repo(tmp_path, "\nСтруктура — по [схеме](files/op.xsd).\n" + ATT_BLOCK, {"files/op.xsd": "<xs:schema/>"})
+    lines, bad = er.check(repo, limit=0)
+    assert not bad and ATT_NOTE not in "\n".join(lines), lines
+
+
+def test_text_document_and_payload_in_files_silent(tmp_path):
+    """Несрабатывание: текстовый документ владельца и сообщение-пример в files/ — не схема."""
+    repo = att_repo(tmp_path, "\nСм. [описание](files/spec.docx), [ответ](files/answer.json), [настройки](files/conf.yaml).\n",
+                    {"files/spec.docx": "docx", "files/answer.json": '{"status": 0, "gk": {"state": "ACTIVE"}}',
+                     "files/conf.yaml": "host: example\nport: 8080\n"})
+    assert ATT_NOTE not in text(repo)
+
+
+def test_json_schema_and_openapi_in_files_warned(tmp_path):
+    """JSON Schema и OpenAPI узнаются по содержимому, не по расширению."""
+    repo = att_repo(tmp_path, "\nСм. [схему](files/op.schema.json) и [спецификацию](files/api.yaml).\n",
+                    {"files/op.schema.json": '{"$schema": "https://json-schema.org/draft/2020-12/schema", "$defs": {}}',
+                     "files/api.yaml": "openapi: 3.0.1\ninfo:\n  title: x\n"})
+    t = text(repo)
+    assert "abc/extint-abc-001-op.md: files/op.schema.json, files/api.yaml" in t, t
+    assert er.is_schema_file(repo / "abc/files/op.schema.json") and er.is_schema_file(repo / "abc/files/api.yaml")
+
+
+def test_schema_link_in_code_or_examples_silent(tmp_path):
+    """Несрабатывание: ссылка в блоке кода и схема в examples/ (прежняя раскладка — отдельная задача)."""
+    repo = att_repo(tmp_path, "\n```\n[op.xsd](files/op.xsd)\n```\n\nСм. [схему](examples/extint-abc-001-request.xsd).\n",
+                    {"files/op.xsd": "<xs:schema/>", "examples/extint-abc-001-request.xsd": "<xs:schema/>"})
+    assert ATT_NOTE not in text(repo)
+
+
+def test_attachments_block_note_scoped_by_one_folder(tmp_path):
+    """Режим одной папки: чужая карточка без блока в отчёт своей папки не попадает."""
+    repo = two_as_repo(tmp_path)
+    p = repo / "xyz/extint-xyz-001-op.md"
+    w(p, p.read_text(encoding="utf-8") + "\nСм. [схему](files/x.xsd).\n")
+    w(repo / "xyz/files/x.xsd", "<xs:schema/>")
+    assert ATT_NOTE in "\n".join(er.check(repo, limit=0)[0])
+    assert ATT_NOTE not in "\n".join(er.check(repo, limit=0, only="abc")[0])

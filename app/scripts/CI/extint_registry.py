@@ -41,7 +41,13 @@ README папки АС (EXTINT-<AS>-000), корневой реестр сист
   в §1, шаги потребителя в §4 (нотация `**Шаг N.**`), прежний заголовок §4 — ⚠; ячейки
   «Правил заполнения» §2/§3 с «=» в начале или ID/адресом артефакта сервиса — i-строка
   (константу владельца от присвоения потребителя по форме не отличить);
-- ID карточек `EXTINT-<AS>-NNN` в ручном разделе «О системе» README папки АС и README канала — ⚠.
+- ID карточек `EXTINT-<AS>-NNN` в ручном разделе «О системе» README папки АС и README канала — ⚠;
+- схема или спецификация структуры в `files/` папки АС, на которую карточка ссылается, при
+  отсутствии в карточке раздела «## Приложенные артефакты» (шаблон, раздел «Приложенные
+  артефакты»; `attachments-block.md`) — ⚠. Схема — по расширению `.xsd`, `.wsdl`; файл `.json`,
+  `.yaml`, `.yml` — по содержимому (ключи `$schema`, `$defs`, `openapi`, `swagger` либо объект с
+  `properties`): сообщение-пример в `files/` схемой не считается. Ссылки в `examples/` сторож
+  не читает — это прежняя раскладка, перенос отдельной задачей.
 
 Режим `--write` пересобирает выводимые таблицы «Операции», «Сообщения и файлы»,
 «Общие форматы и коды» README по шаблону (два последних раздела — только при
@@ -74,6 +80,7 @@ README папки АС (EXTINT-<AS>-000), корневой реестр сист
 Запуск: python extint_registry.py --repo <клон docs-external-contracts> [--as <папка>]
 """
 import argparse
+import json
 import os
 import re
 import sys
@@ -680,6 +687,69 @@ def check_base_content(cards: List[Card], rep: Report) -> None:
             rep.lines.append(f"   … ещё {len(assigns) - len(shown)} (полный перечень: --limit 0)")
 
 
+# схема или спецификация структуры: расширение — объявленный перечень форматов нормы (XSD, WSDL,
+# JSON Schema, OpenAPI); у JSON и YAML расширение общее с сообщениями-примерами — смотрится содержимое
+SCHEMA_EXT = (".xsd", ".wsdl")
+STRUCT_EXT = (".json", ".yaml", ".yml")
+_JSON_SCHEMA_KEYS = ("$schema", "$defs", "openapi", "swagger")
+_YAML_SCHEMA_RE = re.compile(r"""^["']?(?:\$schema|\$defs|openapi|swagger)["']?\s*:""", re.M)
+_ATT_HEAD_RE = re.compile(r"^##\s+Приложенные артефакты\b")
+
+
+def is_schema_file(p: Path) -> bool:
+    """Файл — схема или спецификация структуры (не сообщение-пример)."""
+    ext = p.suffix.lower()
+    if ext in SCHEMA_EXT:
+        return True
+    if ext not in STRUCT_EXT or not p.is_file():
+        return False
+    body = p.read_bytes().decode("utf-8-sig", errors="replace")
+    if ext == ".json":
+        try:
+            obj = json.loads(body)
+        except ValueError:
+            return False
+        return isinstance(obj, dict) and (any(k in obj for k in _JSON_SCHEMA_KEYS)
+                                          or (obj.get("type") == "object" and "properties" in obj))
+    return bool(_YAML_SCHEMA_RE.search(body))
+
+
+def check_attachments_block(cards: List[Card], rep: Report) -> None:
+    """Схема владельца в `files/` учитывается блоком «Приложенные артефакты» (шаблон
+    contract-call.md, раздел «Приложенные артефакты»; решение владельца 2026-12-03: у схемы один
+    дом — блок, строка «Документация» для неё не создаётся). Признак — по форме: ссылка карточки
+    (вне кода) на файл-схему в каталоге `files/` папки АС и отсутствие раздела блока."""
+    hits = []
+    for c in cards:
+        if c.get("type") not in ("", "external-integration"):
+            continue
+        lines = c.body.split(chr(10))
+        flags = code_line_flags(lines)
+        if any(not f and _ATT_HEAD_RE.match(ln) for ln, f in zip(lines, flags)):
+            continue
+        root = c.as_dir.resolve()
+        found: List[str] = []
+        for ln, f in zip(lines, flags):
+            if f:
+                continue
+            for target in _DOC_TARGET_RE.findall(ln):
+                t = target.split("#", 1)[0].strip()
+                if not t or re.match(r"[a-z]+://", t):
+                    continue
+                p = (c.path.parent / t).resolve()
+                try:
+                    rel = p.relative_to(root)
+                except ValueError:
+                    continue
+                if "files" in rel.parts[:-1] and is_schema_file(p) and rel.as_posix() not in found:
+                    found.append(rel.as_posix())
+        if found:
+            hits.append(f"{c.rel}: " + ", ".join(found[:3]) + (f", и ещё {len(found) - 3}" if len(found) > 3 else ""))
+    rep.emit("⚠", "схема или спецификация структуры в files/ без блока «Приложенные артефакты» — файл "
+                  "учитывается блоком (файл, происхождение, роль), строка «Документация» для схемы не создаётся",
+             hits)
+
+
 def check_readme_about(repo: Path, cards: List[Card], rep: Report) -> None:
     """ID карточек в ручной части README («## О системе») — их дом выводимые таблицы
     (шаблон contract-call.md, раздел A, README папки АС; решение владельца 2026-11-08)."""
@@ -722,6 +792,7 @@ def check(repo: Path, limit: int = 12, only: Optional[str] = None) -> Tuple[List
     check_root(repo, all_cards, rep, only)
     check_consumers(cards, rep)
     check_base_content(cards, rep)
+    check_attachments_block(cards, rep)
     check_conflicts(repo, rep, only)
     note = _skipped_note(repo) if only is None else ""
     if note:

@@ -932,3 +932,86 @@ def test_render_check_notes_name_delivery_step(tmp_path):
     text = dr.render_check(tmp_path / "delta.md", ["замечание"])
     assert "«Порядок» create-artifact, шаг сдачи" in text
     assert "режим C" not in text
+
+
+# 6б. форма карточек, созданных в заходе (--check, п. 9) ---------------------------------------
+
+_CALL_ROW = "| CALL-EXT-001 | contract-call | Вызов | srs/contract-call/external/call-ext-001-x.md |\n"
+
+
+def _call_card(extra_fm: str = "", incoming: str = "Сопоставление входящего сообщения") -> str:
+    """Карточка вызова по шаблону; extra_fm — лишние поля шапки, incoming — название раздела
+    входящего сообщения (прежнее — «Обработка входящих ответов»)."""
+    return ("---\nid: CALL-EXT-001\ntitle: 'Вызов'\ntype: contract-call\nservice: x\n" + extra_fm + "---\n\n"
+            "# CALL-EXT-001. Вызов\n\n**Базовый контракт:** [EXTINT-ABC-001](https://gitlab.example/x.md)\n\n"
+            "## Назначение\n\nОбмен с системой.\n\n## Использование в сервисе\n\n"
+            "### Процессы\n\n| Место вызова | Шаг |\n|---|---|\n"
+            "| [форма](../../screen-form/scr-cl-02.md) | 1 |\n\n"
+            "### Правила заполнения исходящего сообщения\n\n| Параметр контракта | Правило сервиса |\n|---|---|\n"
+            "| `a` | [Клиент](../../data-model/ent-001.md).«Имя» |\n\n"
+            f"### {incoming}\n\n| Параметр ответа | Куда в сервисе |\n|---|---|\n| `b` | не сохраняется |\n")
+
+
+def _with_call(repo: Path, card: str) -> Path:
+    _w(repo / "srs/contract-call/external/call-ext-001-x.md", card)
+    m = repo / "traceability-matrix.md"
+    _w(m, m.read_text(encoding="utf-8").replace(_CTL_ROW, _CTL_ROW + _CALL_ROW))
+    return repo
+
+
+def _form_notes(repo: Path) -> list:
+    return [n for n in dr.check_report(_filled_report(repo), repo) if n.startswith("созданные в заходе карточки")]
+
+
+def test_check_report_created_card_by_template_silent(tmp_path):
+    # НЕсрабатывание: созданная карточка вызова по шаблону — замечаний формы нет
+    repo = _with_call(make_delta(make_repo(tmp_path)), _call_card())
+    assert _form_notes(repo) == []
+    assert dr._call_form.analyse(_call_card())["s1old"] == []
+
+
+def test_check_report_created_call_card_with_old_form_noted(tmp_path):
+    # прогон 03.12 (CALL-EXT-014): поле version и прежнее название раздела от соседней карточки
+    repo = _with_call(make_delta(make_repo(tmp_path)),
+                      _call_card("version: with-qr\n", "Обработка входящих ответов"))
+    notes = _form_notes(repo)
+    assert len(notes) == 1, notes
+    n = notes[0]
+    assert "`srs/contract-call/external/call-ext-001-x.md` (CALL-EXT-001)" in n, n
+    assert "поле шапки `version`" in n and "прежнее имя раздела шаблона (строки " in n, n
+    assert "по шаблону типа" in n, n
+
+
+def test_check_report_created_card_of_other_type_with_version_noted(tmp_path):
+    # признак шапки — у карточки любого типа: созданный контроль с полем version
+    repo = make_delta(make_repo(tmp_path))
+    _w(repo / "srs/control/ctl-cl-001.md", _CTL.replace("service: x\n", "service: x\nversion: v1\n"))
+    notes = _form_notes(repo)
+    assert len(notes) == 1 and "`srs/control/ctl-cl-001.md` (CTL-CL-001): поле шапки `version`" in notes[0], notes
+
+
+def test_check_report_changed_card_with_old_form_silent(tmp_path):
+    # НЕсрабатывание (ограничитель): карточка с прежней формой уже была в базе и только
+    # изменена — заход её к шаблону попутно не приводит, замечания нет
+    repo = make_repo(tmp_path)
+    old = _call_card("version: with-qr\n", "Обработка входящих ответов")
+    _w(repo / "srs/contract-call/external/call-ext-001-x.md", old)
+    m = repo / "traceability-matrix.md"
+    _w(m, m.read_text(encoding="utf-8").replace(
+        "| PRN-001 | print-form | Печать | srs/print-form/prn-001.md |\n",
+        "| PRN-001 | print-form | Печать | srs/print-form/prn-001.md |\n" + _CALL_ROW))
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "base with old call card")
+    make_delta(repo)
+    _w(repo / "srs/contract-call/external/call-ext-001-x.md", old + "| `c` | не сохраняется |\n")
+    data = _build(repo)
+    rec = [f for f in data["files"] if f["path"].endswith("call-ext-001-x.md")]
+    assert rec and rec[0]["action"] == "изменён", rec
+    assert _form_notes(repo) == []
+
+
+def test_check_report_created_task_and_plain_files_silent(tmp_path):
+    # НЕсрабатывание: постановка и файл без id — не карточки, форма не проверяется
+    repo = make_delta(make_repo(tmp_path))
+    _w(repo / "srs/notes.md", "---\nversion: 1\n---\n\nзаметка\n")
+    assert _form_notes(repo) == []
