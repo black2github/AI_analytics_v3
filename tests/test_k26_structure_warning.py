@@ -3,6 +3,7 @@
 источником — предупреждение, когда содержание шага на месте (литералы источника) и
 вложенность не уменьшилась (глубина каждого условия, наибольшая глубина списка); брак — при
 сплющивании условия, потере литерала, другом числе условий; пропуск шага — К-23."""
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -53,10 +54,33 @@ def test_literal_with_link_and_attribute_notation_count_as_kept():
 
 
 KK = Path("C:/doc-as-code/EAS/src-business-cards")
-KK_SRC = KK / "sources/confluence/[КК]-Корпоративные-Карты/[КК]-Общая-часть-сервиса-КК/[КК]-Интеграции/ЭКО_Корпоративные-карты"
+KK_SRC_REL = "sources/confluence/[КК]-Корпоративные-Карты/[КК]-Общая-часть-сервиса-КК/[КК]-Интеграции/ЭКО_Корпоративные-карты"
 
 
-@pytest.mark.skipif(not KK.exists(), reason="клон КК недоступен")
+# закреплённый коммит КК: master КК на момент analyzer b0658faf (11.11) — после него обе карточки изменены
+# (b1436675, 8052ae6c) и перенесены в function/client/ (685ad403), рабочее дерево клона для теста не годится
+KK_PIN = "e0610046b4a3700cc8ce0ace42322d789002655f"
+
+
+def _git(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", str(KK), *args], capture_output=True)
+
+
+def _kk_show(rel: str) -> str:
+    """Файл клона КК на закреплённом коммите; данные КК в analyzer не копируются (репозиторий публичный)."""
+    r = _git("show", f"{KK_PIN}:{rel}")
+    assert r.returncode == 0, r.stderr.decode("utf-8", errors="replace")
+    return r.stdout.decode("utf-8")
+
+
+def _kk_pin_missing() -> str:
+    if not KK.exists():
+        return "клон КК недоступен"
+    if _git("cat-file", "-e", f"{KK_PIN}^{{commit}}").returncode != 0:
+        return f"в клоне КК нет закреплённого коммита {KK_PIN[:8]}"
+    return ""
+
+
 @pytest.mark.parametrize("card, src", [
     ("docs/srs/bc-component/function/system/fun-sys-15-corp-cards-list.md",
      "ЭКО_Получение-списка-корпоративных-карт.md"),
@@ -64,8 +88,10 @@ KK_SRC = KK / "sources/confluence/[КК]-Корпоративные-Карты/[
      "ЭКО_Экспорт-отчета-по-счету-карты.md"),
 ])
 def test_kk_pairs_warn_not_fail(card, src):
-    rep, ok = check_step_body_structure((KK / card).read_text(encoding="utf-8"),
-                                        (KK_SRC / src).read_text(encoding="utf-8"))
+    reason = _kk_pin_missing()
+    if reason:
+        pytest.skip(reason)
+    rep, ok = check_step_body_structure(_kk_show(card), _kk_show(f"{KK_SRC_REL}/{src}"))
     assert ok, rep
     assert any(r.startswith("предупреждение: структура тел шагов") for r in rep), rep
 
