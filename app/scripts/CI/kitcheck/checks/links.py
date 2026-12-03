@@ -467,6 +467,59 @@ _NAMED_LINK_SKIP = {"readme.md", "dictionaries.md"} | _SERVICE_FILES
 _TAGGED_NAME_RE = re.compile(r"^\\?\[[^\[\]\\\n]{2,14}\\?\]\s*\S")
 
 
+def named_entity_link_findings(text: str, fname: str) -> List[Tuple[str, str, int, bool]]:
+    """(вид, ENT-ID, число мест, есть полная ссылка) находок ссылок на сущности в тексте
+    карточки с именем файла `fname`. Вид `named` — ссылка названием без ID, которой не
+    предшествует полная `[ENT-NNN <название>]` (или дословное наименование источника с
+    тегом); вид `short` — короткая `[ENT-NNN]` раньше полной ссылки с ID. Число мест — сколько
+    таких ссылок. Считается от текста как есть: тем же счётом пользуется сторож роста
+    `delta_report --check` (карточка до захода против карточки после). Правила — в
+    `check_named_entity_links`."""
+    if fname.lower() in _NAMED_LINK_SKIP:
+        return []
+    body = blank_code(text)   # примеры кода
+    first_full: Dict[str, int] = {}
+    first_full_id: Dict[str, int] = {}
+    named: Dict[str, List[int]] = {}
+    short: Dict[str, List[int]] = {}
+    for m in _MD_LINK_RE.finditer(body):
+        label, target = m.group(1).strip(), m.group(2)
+        if "://" in target:                    # карточка чужого репозитория
+            continue
+        target_name = unquote(target.split("#", 1)[0]).replace("\\", "/")
+        target_name = target_name.rsplit("/", 1)[-1]
+        fm = _ENT_FILE_RE.match(target_name)
+        if not fm or target_name.lower() == fname.lower():
+            continue
+        ent_id = fm.group(1).upper()
+        if label.lower().endswith(".md"):      # ссылка именем файла
+            continue
+        if re.search(rf"(?<![\w-]){re.escape(ent_id)}(?![\w-])", label):
+            rest = re.sub(re.escape(ent_id), "", label)
+            if len(re.sub(r"[\W_]+", "", rest)) >= 3:
+                first_full.setdefault(ent_id, m.start())
+                first_full_id.setdefault(ent_id, m.start())
+            else:
+                short.setdefault(ent_id, []).append(m.start())
+        elif _TAGGED_NAME_RE.match(label):
+            # дословное имя источника с тегом — полноценное упоминание
+            first_full.setdefault(ent_id, m.start())
+        else:
+            named.setdefault(ent_id, []).append(m.start())
+    out: List[Tuple[str, str, int, bool]] = []
+    for ent_id, poss in sorted(named.items()):
+        full_at = first_full.get(ent_id)
+        early = [x for x in poss if full_at is None or x < full_at]
+        if early:
+            out.append(("named", ent_id, len(early), full_at is not None))
+    for ent_id, poss in sorted(short.items()):
+        full_at = first_full_id.get(ent_id)
+        early = [x for x in poss if full_at is None or x < full_at]
+        if early:
+            out.append(("short", ent_id, len(early), full_at is not None))
+    return out
+
+
 def check_named_entity_links(docs: Path) -> List[str]:
     """Ссылки на сущности ENT названием без ID: в документе должна быть
     более ранняя полная ссылка `[ENT-NNN <название>]` на ту же цель либо
@@ -486,57 +539,25 @@ def check_named_entity_links(docs: Path) -> List[str]:
         if p.name.lower() in _NAMED_LINK_SKIP:
             continue
         body = _fs.read_text(p, encoding="utf-8", errors="replace")
-        body = blank_code(body)   # примеры кода
-        first_full: Dict[str, int] = {}
-        first_full_id: Dict[str, int] = {}
-        named: Dict[str, List[int]] = {}
-        short: Dict[str, List[int]] = {}
-        for m in _MD_LINK_RE.finditer(body):
-            text, target = m.group(1).strip(), m.group(2)
-            if "://" in target:                    # карточка чужого репозитория
-                continue
-            fname = unquote(target.split("#", 1)[0]).replace("\\", "/")
-            fname = fname.rsplit("/", 1)[-1]
-            fm = _ENT_FILE_RE.match(fname)
-            if not fm or fname.lower() == p.name.lower():
-                continue
-            ent_id = fm.group(1).upper()
-            if text.lower().endswith(".md"):       # ссылка именем файла
-                continue
-            if re.search(rf"(?<![\w-]){re.escape(ent_id)}(?![\w-])", text):
-                rest = re.sub(re.escape(ent_id), "", text)
-                if len(re.sub(r"[\W_]+", "", rest)) >= 3:
-                    first_full.setdefault(ent_id, m.start())
-                    first_full_id.setdefault(ent_id, m.start())
-                else:
-                    short.setdefault(ent_id, []).append(m.start())
-            elif _TAGGED_NAME_RE.match(text):
-                # дословное имя источника с тегом — полноценное упоминание
-                first_full.setdefault(ent_id, m.start())
-            else:
-                named.setdefault(ent_id, []).append(m.start())
         rel = p.relative_to(docs)
-        for ent_id, poss in sorted(named.items()):
-            if ent_id not in first_full:
+        for kind, ent_id, n, has_full in named_entity_link_findings(body, p.name):
+            if kind == "named" and not has_full:
                 report.append(
                     f"⚠ {rel}: ссылка на {ent_id} названием без ID "
-                    f"×{len(poss)}, а полной ссылки `[{ent_id} <название>]` "
+                    f"×{n}, а полной ссылки `[{ent_id} <название>]` "
                     "(или дословного наименования источника с тегом) в "
                     "документе нет — первое упоминание сущности "
                     "оформляется полной ссылкой с ID")
-            elif poss[0] < first_full[ent_id]:
+            elif kind == "named":
                 report.append(
                     f"⚠ {rel}: ссылка на {ent_id} названием без ID стоит "
                     f"раньше полной ссылки `[{ent_id} <название>]` — "
                     "полная ссылка с ID ставится при первом упоминании")
-        for ent_id, poss in sorted(short.items()):
-            full_at = first_full_id.get(ent_id)
-            early = [x for x in poss if full_at is None or x < full_at]
-            if early:
+            else:
                 report.append(
                     f"⚠ {rel}: короткая ссылка на {ent_id} раньше полной "
-                    f"`[{ent_id} <название>]` ×{len(early)}"
-                    + ("" if full_at is None else ", полная ссылка стоит ниже")
+                    f"`[{ent_id} <название>]` ×{n}"
+                    + ("" if not has_full else ", полная ссылка стоит ниже")
                     + " — дословное имя с тегом полную ссылку с ID не заменяет; "
                     "короткая `[ENT-NNN]` допустима после полной")
     return report

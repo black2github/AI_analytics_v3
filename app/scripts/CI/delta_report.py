@@ -68,7 +68,12 @@
 #      соседней: поле `version`, прежнее название раздела) — форма карточек,
 #      СОЗДАННЫХ в заходе: устаревшее `version` и поля шапки вне схемы типа,
 #      у карточки вызова — признаки ⚠ состава (`call_algorithms`); изменённые
-#      карточки не смотрятся — заход их к шаблону попутно не приводит.
+#      карточки к шаблону попутно не приводятся, их прежняя форма замечанием
+#      не считается; с прогона TEAMTB-202612031 (03.12: правка дописала ссылку
+#      в ту же строку атрибута — новая причина ✗ в карточке, которая была в
+#      браке и до захода; счёт файлов с браком этого не показал) — РОСТ находок
+#      формы в ИЗМЕНЁННОЙ карточке против её текста в базе: сплющенные
+#      атрибуты, форма ветвлений, ссылки на сущности раньше полной ссылки.
 #      Замечания, код 0; гейт — скилл («пока есть замечания — не сдавать»).
 #
 # ОГРАНИЧИТЕЛИ. Утилита read-only: в репозитории ничего не меняет, пишет в
@@ -104,6 +109,7 @@
 import argparse
 import json
 import re
+from collections import Counter
 import subprocess
 import sys
 from pathlib import Path
@@ -116,9 +122,16 @@ import transfer_gate as tg  # noqa: E402
 try:  # форма созданной карточки (--check, п. 9): те же проверки, что гоняет selfcheck по комплекту
     from kitcheck.checks import call_algorithms as _call_form  # noqa: E402
     from kitcheck.checks.content import frontmatter_schema_issues as _fm_schema_issues  # noqa: E402
+    # рост находок формы в изменённой карточке (--check, п. 10): счётчики от текста
+    from kitcheck.checks.card_branch_form import branch_form_offenders as _branch_offenders  # noqa: E402
+    from kitcheck.checks.card_form import flattened_attribute_hits as _flat_hits  # noqa: E402
+    from kitcheck.checks.links import named_entity_link_findings as _ent_link_findings  # noqa: E402
 except ImportError:  # импорт пакетом app.scripts.CI (тесты)
     from .kitcheck.checks import call_algorithms as _call_form  # type: ignore  # noqa: E402
     from .kitcheck.checks.content import frontmatter_schema_issues as _fm_schema_issues  # type: ignore  # noqa: E402
+    from .kitcheck.checks.card_branch_form import branch_form_offenders as _branch_offenders  # type: ignore  # noqa: E402
+    from .kitcheck.checks.card_form import flattened_attribute_hits as _flat_hits  # type: ignore  # noqa: E402
+    from .kitcheck.checks.links import named_entity_link_findings as _ent_link_findings  # type: ignore  # noqa: E402
 
 FACTS_LIMIT = 200
 
@@ -1131,6 +1144,11 @@ def check_report(report_text: str, repo: Optional[Path] = None, base: Optional[s
             #    03.12, TEAMTB-202612021: CALL-EXT-014 с полем version и прежним
             #    названием раздела)
             notes.extend(_created_form_notes(Path(data["kit"]), data))
+            # 10. рост находок формы в изменённой карточке: правка захода дописывает
+            #     в прежнюю строку — и карточка, которая была в браке, получает новую
+            #     причину; selfcheck по комплекту считает файлы, а не причины (прогон
+            #     03.12, TEAMTB-202612031: «✗ 58 до и после» при новой причине ✗)
+            notes.extend(_changed_form_growth_notes(Path(data["kit"]), data))
     return notes
 
 
@@ -1138,7 +1156,7 @@ def _created_form_notes(kit: Path, data: dict) -> List[str]:
     """--check, п. 9: карточка, созданная в заходе, пишется по шаблону типа — находки формы
     у неё не «прежний срез комплекта», а дефект захода. Смотрятся только файлы дельты со
     статусом «создан»: изменённые карточки заход к шаблону попутно не приводит, их прежняя
-    форма замечанием не считается. Признаки — те же, что у selfcheck: состав шапки
+    форма замечанием не считается (рост находок в них — п. 10). Признаки — те же, что у selfcheck: состав шапки
     (`frontmatter_schema_issues`: устаревшее `version`, поля вне схемы типа) и, у карточки
     вызова, признаки ⚠ состава (`call_algorithms.analyse`)."""
     bad: List[str] = []
@@ -1173,6 +1191,102 @@ def _created_form_notes(kit: Path, data: dict) -> List[str]:
             + " — новая карточка пишется по шаблону типа (`_meta/templates/<тип>.md`): состав "
             "разделов, их названия и поля шапки — из шаблона, прежняя форма соседних карточек "
             "комплекта в неё не переносится; исправь карточку и пересобери отчёт"]
+
+
+# рост находок формы в изменённой карточке (--check, п. 10) ---------------------------------
+
+_HEADING_LINE_RE = re.compile(r"^#{1,6}\s+(.+?)\s*$", re.M)
+_FLAT_KIND_TEXT = {"conds": "{n} условия «если» одной строкой",
+                   "steps": "{n} шага склеены одной строкой",
+                   "len": "значение видимой длиной {n} символов одной строкой"}
+_ENT_KIND_TEXT = {"named": "ссылки на сущность названием без ID раньше полной ссылки",
+                  "short": "короткие ссылки `[ENT-NNN]` раньше полной ссылки"}
+
+
+def _zone_of(text: str, pos: int) -> str:
+    """Раздел карточки, в котором стоит позиция: ID из ближайшего заголовка выше
+    (`### FLD-5. …` → `FLD-5`), иначе начало текста заголовка; заголовка нет — пусто."""
+    zone = ""
+    for m in _HEADING_LINE_RE.finditer(text):
+        if m.start() > pos:
+            break
+        zone = m.group(1)
+    m = re.match(r"([A-Z]{1,6}(?:-[A-Z]{1,6})*-\d+(?:\.\d+)*)\b", zone)
+    return m.group(1) if m else zone[:40]
+
+
+def form_growth(old: str, new: str, old_name: str, new_name: str) -> List[str]:
+    """Что выросло в тексте карточки `new` против её текста в базе `old` — три счётчика
+    формы, которые считаются от текста как есть:
+      • сплющенные атрибуты (`card_form.flattened_attribute_hits`) — новое место: тройка
+        (раздел, атрибут, вид), которой в базе не было; изменение длины уже сплющенного
+        значения ростом не считается;
+      • форма ветвлений (`card_branch_form.branch_form_offenders`) — мест стало больше;
+      • ссылки на сущности раньше полной ссылки (`links.named_entity_link_findings`) —
+        по сущности и виду мест стало больше.
+    Счётчик не вырос или уменьшился — пусто: прежняя форма карточки замечанием не
+    считается."""
+    what: List[str] = []
+    before = Counter((_zone_of(old, pos), attr, kind) for attr, kind, _n, _m, pos in _flat_hits(old))
+    seen: Counter = Counter()
+    for attr, kind, n, _msg, pos in _flat_hits(new):
+        key = (_zone_of(new, pos), attr, kind)
+        seen[key] += 1
+        if seen[key] > before[key]:
+            what.append("сплющенный атрибут «" + attr + "»" + (f" ({key[0]})" if key[0] else "") + ": "
+                        + _FLAT_KIND_TEXT[kind].format(n=n) + " — в selfcheck это ✗")
+    b_old = _branch_offenders(old.splitlines())
+    b_new = _branch_offenders(new.splitlines())
+    if len(b_new) > len(b_old):
+        fresh = list((Counter(b_new) - Counter(b_old)).elements())[:2]
+        what.append(f"форма ветвлений: мест было {len(b_old)} → стало {len(b_new)}"
+                    + (" (" + "; ".join(f"«{frag}»" for frag in fresh) + ")" if fresh else ""))
+    e_old = {(kind, ent): n for kind, ent, n, _full in _ent_link_findings(old, old_name)}
+    e_new = {(kind, ent): n for kind, ent, n, _full in _ent_link_findings(new, new_name)}
+    for kind in ("named", "short"):
+        grown = [(ent, n - e_old.get((k, ent), 0)) for (k, ent), n in sorted(e_new.items())
+                 if k == kind and n > e_old.get((k, ent), 0)]
+        if grown:
+            was = sum(n for (k, _e), n in e_old.items() if k == kind)
+            now = sum(n for (k, _e), n in e_new.items() if k == kind)
+            what.append(f"{_ENT_KIND_TEXT[kind]}: было {was} → стало {now} ("
+                        + ", ".join(f"{ent} +{d}" for ent, d in grown) + ")")
+    return what
+
+
+def _changed_form_growth_notes(kit: Path, data: dict) -> List[str]:
+    """--check, п. 10: карточка, ИЗМЕНЁННАЯ в заходе, сравнивается со своим текстом в базе
+    дельты (`git show <база>:<путь>`; у переименованной — по прежнему пути). Замечание —
+    только на рост (`form_growth`): прежние находки карточки заход не лечит и за них не
+    отвечает, а дописанное оформляет по шаблону типа. Созданные карточки — п. 9; базы нет
+    (нет коммитов) или текста в базе нет — карточка не смотрится."""
+    base = data.get("base") or None
+    top = git_toplevel(Path(data["repo"])) if base else None
+    if top is None:
+        return []
+    bad: List[str] = []
+    for f in data["files"]:
+        if f["action"] in ("создан", "снят") or not f["in_kit"] or f["kind"] != "card":
+            continue
+        p = kit / f["path"]
+        old_git = f.get("old") or f["git_path"]
+        old = _show_base(top, base, old_git)
+        if old is None or not p.is_file():
+            continue
+        try:
+            new = p.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        what = form_growth(old, new, Path(old_git).name, p.name)
+        if what:
+            bad.append(f"`{f['path']}`" + (f" ({f['id']})" if f["id"] else "") + ": " + "; ".join(what))
+    if not bad:
+        return []
+    return ["изменённые в заходе карточки, где правка добавила находки формы: " + " | ".join(bad)
+            + " — прежняя форма карточки замечанием не считается, но дописанное заходом "
+            "оформляется по шаблону типа: значение атрибута — списком, а не одной строкой; "
+            "**иначе** — с начала строки; первое упоминание сущности — полной ссылкой "
+            "`[ENT-NNN <название>]`; исправь дописанное и пересобери отчёт"]
 
 
 # план против дельты (--check, п. 6): обещания постановки — строки «Действий по

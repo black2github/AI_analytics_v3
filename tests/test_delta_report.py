@@ -1051,3 +1051,131 @@ def test_check_questions_f_not_noted():
         "аналог на той же вкладке. | — |\n",
         "| 4 | **Группа «При подписи» (`CTL-GRP-3`):** контроль не включаю — по умолчанию DFR-008. | — |\n")
     assert dr.check_questions(t) == []
+
+
+# 6в. рост находок формы в изменённой карточке (--check, п. 10) --------------------------------
+
+_LONG = "значение берётся из ответа внешней системы и показывается клиенту " * 6   # > 300 видимых символов
+_FLAT_LINE = "- **Логика установки значения:** " + _LONG.strip() + "\n"
+_BRANCH_LINE = "- **Видимость:** **Если** дата указана, **то** поле показано, **иначе** скрыто\n"
+_SHORT_LINE = "- **По умолчанию:** [ENT-001](../data-model/ent-001.md).«Имя»\n"
+_SCR_PATH = "srs/screen-form/scr-cl-02.md"
+
+
+def _growth_notes(repo: Path) -> list:
+    return [n for n in dr.check_report(_filled_report(repo), repo)
+            if n.startswith("изменённые в заходе карточки")]
+
+
+def _append(repo: Path, rel: str, text: str) -> None:
+    p = repo / rel
+    _w(p, p.read_text(encoding="utf-8") + text)
+
+
+def test_check_report_changed_card_growth_noted(tmp_path):
+    # прогон 03.12 (TEAMTB-202612031): правка дописала в карточку строку атрибута простынёй,
+    # ветвление с **иначе** в середине строки и короткую ссылку на сущность до полной
+    repo = make_delta(make_repo(tmp_path))
+    _append(repo, _SCR_PATH, _FLAT_LINE + _BRANCH_LINE + _SHORT_LINE)
+    notes = _growth_notes(repo)
+    assert len(notes) == 1, notes
+    n = notes[0]
+    assert "`srs/screen-form/scr-cl-02.md` (SCR-CL-02): " in n, n
+    assert "сплющенный атрибут «Логика установки значения» (FLD-3): значение видимой длиной " in n, n
+    assert "символов одной строкой — в selfcheck это ✗" in n, n
+    assert "форма ветвлений: мест было 0 → стало 1 (" in n, n
+    assert "короткие ссылки `[ENT-NNN]` раньше полной ссылки: было 0 → стало 1 (ENT-001 +1)" in n, n
+    assert "ссылки на сущность названием без ID" not in n, n    # «см. [Клиент]» было и в базе
+    assert "исправь дописанное и пересобери отчёт" in n, n
+
+
+def test_check_report_changed_card_prior_findings_silent(tmp_path):
+    # НЕсрабатывание (ограничитель): те же находки были в карточке до захода, правка в
+    # другом месте карточки — прежняя форма замечанием не считается
+    repo = make_repo(tmp_path)
+    _append(repo, _SCR_PATH, _FLAT_LINE + _BRANCH_LINE + _SHORT_LINE)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "base with prior form findings")
+    make_delta(repo)
+    data = _build(repo)
+    assert _file(data, _SCR_PATH)["action"] == "изменён"
+    assert _growth_notes(repo) == []
+
+
+def test_check_report_changed_card_findings_reduced_or_reworded_silent(tmp_path):
+    # НЕсрабатывание: заход укоротил уже сплющенное значение (оно осталось длиннее порога)
+    # и убрал ветвление — счётчики не выросли
+    repo = make_repo(tmp_path)
+    _append(repo, _SCR_PATH, _FLAT_LINE + _BRANCH_LINE)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "base with prior form findings")
+    p = repo / _SCR_PATH
+    text = p.read_text(encoding="utf-8")
+    shorter = "- **Логика установки значения:** " + _LONG.strip()[:-40] + "\n"
+    assert len(shorter) > 340
+    _w(p, text.replace(_FLAT_LINE, shorter).replace(_BRANCH_LINE, ""))
+    _w(repo / "tasks/ECO-123.md", _TASK)
+    assert _file(_build(repo), _SCR_PATH)["action"] == "изменён"
+    assert _growth_notes(repo) == []
+
+
+def test_check_report_created_card_not_examined_for_growth(tmp_path):
+    # НЕсрабатывание: созданная карточка — предмет п. 9, сравнивать её не с чем
+    repo = make_delta(make_repo(tmp_path))
+    _append(repo, "srs/control/ctl-cl-001.md", _FLAT_LINE + _BRANCH_LINE + _SHORT_LINE)
+    assert _file(_build(repo), "srs/control/ctl-cl-001.md")["action"] == "создан"
+    assert _growth_notes(repo) == []
+
+
+def test_check_report_renamed_card_compared_with_old_path(tmp_path):
+    # переименованная карточка сравнивается с текстом по прежнему пути: прежняя находка —
+    # молчание, дописанная — замечание с новым путём
+    repo = make_repo(tmp_path)
+    body = "\n".join(f"строка печатной формы {i}" for i in range(40)) + "\n"
+    _append(repo, "srs/print-form/prn-001.md", body + "\n### B-1. Шапка\n\n" + _FLAT_LINE)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "base with prior form findings")
+    _git(repo, "mv", "srs/print-form/prn-001.md", "srs/print-form/prn-001-new.md")
+    _w(repo / "tasks/ECO-123.md", _TASK)
+    f = _file(_build(repo), "srs/print-form/prn-001-new.md")
+    assert f["action"] == "переименован" and f["old"] == "srs/print-form/prn-001.md"
+    assert _growth_notes(repo) == []
+    _append(repo, "srs/print-form/prn-001-new.md", "\n### B-2. Подвал\n\n" + _FLAT_LINE)
+    assert _file(_build(repo), "srs/print-form/prn-001-new.md")["action"] == "переименован"
+    notes = _growth_notes(repo)
+    assert len(notes) == 1 and "`srs/print-form/prn-001-new.md` (PRN-001): сплющенный атрибут " in notes[0], notes
+    assert "(B-2)" in notes[0] and "(B-1)" not in notes[0], notes
+
+
+def test_form_growth_names_zone_of_new_finding():
+    # одноимённый атрибут в двух разделах: в базе сплющен в FLD-1, заход сплющил в FLD-2 —
+    # называется FLD-2, а не «ещё один по счёту»
+    old = ("### FLD-1. Имя\n\n- **Формат:** " + _LONG.strip() + "\n\n"
+           "### FLD-2. Дата\n\n- **Формат:** ДД.ММ.ГГГГ\n")
+    new = old.replace("- **Формат:** ДД.ММ.ГГГГ\n", "- **Формат:** " + _LONG.strip() + "\n")
+    what = dr.form_growth(old, new, "scr.md", "scr.md")
+    assert len(what) == 1 and what[0].startswith("сплющенный атрибут «Формат» (FLD-2): "), what
+    assert dr.form_growth(old, old, "scr.md", "scr.md") == []
+    assert dr.form_growth(new, old, "scr.md", "scr.md") == []      # убыль — не рост
+
+
+def test_form_growth_entity_links_by_entity_and_kind():
+    # рост считается по сущности и виду: к прежней ссылке названием добавилась ещё одна до
+    # полной — «named» +1; полная ссылка выше коротких — коротких «раньше полной» нет
+    old = "см. [Клиент](../data-model/ent-001.md)\n"
+    new = old + "и ещё [клиента](../data-model/ent-001.md), [ENT-002](../data-model/ent-002-x.md)\n"
+    what = dr.form_growth(old, new, "scr.md", "scr.md")
+    assert what == ["ссылки на сущность названием без ID раньше полной ссылки: было 1 → стало 2 (ENT-001 +1)",
+                    "короткие ссылки `[ENT-NNN]` раньше полной ссылки: было 0 → стало 1 (ENT-002 +1)"], what
+    full_first = "[ENT-001 Клиент](../data-model/ent-001.md)\n"
+    assert dr.form_growth(full_first, full_first + "[ENT-001](../data-model/ent-001.md).«Имя»\n",
+                          "scr.md", "scr.md") == []
+
+
+def test_changed_form_growth_without_base_silent(tmp_path):
+    # НЕсрабатывание: базы нет (репозиторий без коммитов) — сравнивать не с чем
+    repo = make_repo(tmp_path)
+    data = {"base": "", "repo": str(repo), "files": [
+        {"path": _SCR_PATH, "git_path": _SCR_PATH, "old": None, "action": "изменён",
+         "in_kit": True, "kind": "card", "id": "SCR-CL-02"}]}
+    assert dr._changed_form_growth_notes(repo, data) == []

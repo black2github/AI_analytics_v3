@@ -514,10 +514,12 @@ def _fc_separator_columns(fx: "_FileCtx") -> Tuple[List[str], bool]:
     return report, ok
 
 
-def _fc_flattened_attributes(fx: "_FileCtx") -> Tuple[List[str], bool]:
-    text, = fx.text,
-    report: List[str] = []
-    ok = True
+def flattened_attribute_hits(text: str) -> List[Tuple[str, str, int, str, int]]:
+    """(атрибут, вид, число, строка отчёта, позиция в тексте) сплющенных атрибутов карточки.
+    Вид: `conds` — число условий «если» одной строкой, `steps` — число склеенных шагов,
+    `len` — видимая длина значения (порог 300). Считается от текста как есть: тем же счётом
+    пользуется сторож роста `delta_report --check` (карточка до захода против карточки после)."""
+    hits: List[Tuple[str, str, int, str, int]] = []
     # помощники _flat_attrs, _cond_count, _attr_line_re — на уровне модуля
     for m in _attr_line_re.finditer(text):
         attr, tail = m.group(1), m.group(2)
@@ -525,26 +527,28 @@ def _fc_flattened_attributes(fx: "_FileCtx") -> Tuple[List[str], bool]:
         steps_glued = len(re.findall(r"\bШаг\s+\d+\.", tail))
         vis_len = len(_norm_cell(tail))
         if conds >= 2:
-            ok = False
-            report.append(
+            hits.append((attr, "conds", conds, (
                 f"сплющенный атрибут «{attr}»: {conds} условия "
                 "«если» одной строкой — вложенное ветвление источника "
                 "выпрямлено в простыню; переложить markdown-списком с "
-                "уровнями вложенности источника ✗ НИЖЕ ПОРОГА")
+                "уровнями вложенности источника ✗ НИЖЕ ПОРОГА"), m.start()))
         elif steps_glued >= 2:
-            ok = False
-            report.append(
+            hits.append((attr, "steps", steps_glued, (
                 f"сплющенный атрибут «{attr}»: {steps_glued} шага "
                 "склеены одной строкой — разложить по шагам "
-                "markdown-списком ✗ НИЖЕ ПОРОГА")
+                "markdown-списком ✗ НИЖЕ ПОРОГА"), m.start()))
         elif vis_len > 300:
-            ok = False
-            report.append(
+            hits.append((attr, "len", vis_len, (
                 f"сплющенный атрибут «{attr}»: значение видимой длиной "
                 f"{vis_len} символов одной строкой (длина видимая — без "
                 "адресов ссылок; порог 300) — разложить "
-                "markdown-списком по смысловым частям ✗ НИЖЕ ПОРОГА")
-    return report, ok
+                "markdown-списком по смысловым частям ✗ НИЖЕ ПОРОГА"), m.start()))
+    return hits
+
+
+def _fc_flattened_attributes(fx: "_FileCtx") -> Tuple[List[str], bool]:
+    report = [msg for _attr, _kind, _n, msg, _pos in flattened_attribute_hits(fx.text)]
+    return report, not report
 
 
 def _fc_undecomposed_lines(fx: "_FileCtx") -> Tuple[List[str], bool]:
