@@ -22,7 +22,8 @@
 списка глубже строки записи.
 
 Элемент записи: HTML-сущности раскрываются; символы в кавычках ('x', "x", «x», “x” — до трёх знаков;
-`…`) вырезаются до разбора скобок; `<br>` делит сегменты; запятые вне скобок делят элементы. Голова
+`…`) вырезаются до разбора скобок; `<br>` делит сегменты; маркер пункта списка в начале сегмента
+(«- », «* », «+ », «• » и текст следом) — не часть элемента; запятые вне скобок делят элементы. Голова
 элемента — текст до первой скобки верхнего уровня. Не имя: голова без букв, диапазон «x-y» из одиночных
 знаков, формула канона «в постановке не задано» (дом — _meta/migration/reference.md, «Источник
 молчит»). Имя совпадает с перечнем без учёта регистра и пробелов — целиком со скобками, иначе голова
@@ -32,6 +33,7 @@
 - имя набора не из перечня — строкой на документ;
 - имя набора со ссылкой (текст ссылки — имя из перечня) — строкой на документ;
 - перечень наборов не объявлен — строкой на часть, где записи есть, а абзаца нет; имена не сверяются;
+  абзац о наборах в обзоре вне раздела «Обозначения» — строка называет заголовок, под которым он стоит;
 - документ вне data-model с записью без строки-указателя (ссылки на `data-model/README.md` своей части с
   якорем «Обозначения») — строкой на часть с перечнем файлов; только у части с объявленным перечнем, у
   части без абзаца — одна строка «не объявлен» (доработка 2 «Точек» 02.12).
@@ -70,6 +72,9 @@ _RANGE_RE = re.compile(r"^\S-\S$")
 _LINK_RE = re.compile(r"\[([^\]]*)\]\(([^)]*)\)")
 _HEAD_RE = re.compile(r"^(#{1,6})\s+(.*)$")
 _LIST_ITEM_RE = re.compile(r"^(\s*)[-*+]\s+(.*)$")
+# маркер пункта списка в начале сегмента записи внутри ячейки («Допустимый алфавит:<br>- Цифры<br>- …»;
+# постановка «Точек» 03.12): один знак, за ним пробел и непустой текст — по форме, как у списка вне ячейки
+_SEG_ITEM_RE = re.compile(r"^\s*[-*+•]\s+(?=\S)")
 _PUA = 0xE000  # вырезанный символ в кавычках — знак частной области (не буква), номер — индекс
 _PUA_N = 0xF000  # то же для кавычек не с одним знаком («`A-Z`»): отдельный блок, номер тот же
 _PUA_RE = re.compile("[-]")
@@ -113,6 +118,47 @@ def _head(item: str) -> str:
     return item if i == -1 else item[:i]
 
 
+def _sets_para(p: str) -> Optional["re.Match[str]"]:
+    """Абзац о наборах: название записи в кавычках «Допустимый алфавит» и слова «наборы символов:»;
+    совпадение — по словам «наборы символов:» (имена — за ними)."""
+    if "«Допустимый алфавит»" not in p:
+        return None
+    return re.search(r"наборы символов:\s*", p)
+
+
+def stray_sets_heading(readme_text: str) -> Optional[str]:
+    """Абзац о наборах вне раздела «Обозначения» (подсказка к строке «перечень наборов не объявлен»;
+    постановка «Точек» 03.12): текст заголовка, под которым абзац стоит; '' — абзац до первого заголовка;
+    None — такого абзаца нет. Раздел «Обозначения» — от заголовка «Обозначения» любого уровня до
+    заголовка не глубже; абзацы в нём не считаются. Блоки кода, комментарии и frontmatter не читаются."""
+    text = re.sub(r"<!--.*?-->", lambda m: "\n" * m.group(0).count("\n"), readme_text, flags=re.S)
+    lines = text.splitlines()
+    flags = code_line_flags(lines)
+    start = frontmatter_end(lines)
+    head = ""
+    des_level: Optional[int] = None  # уровень открытого раздела «Обозначения»
+    para: List[str] = []
+    for ln, code in zip(lines[start:] + [""], flags[start:] + [False]):
+        if code:
+            continue
+        m = _HEAD_RE.match(ln)
+        if m or not ln.strip():
+            if para and des_level is None and _sets_para(" ".join(para)):
+                return head
+            para = []
+            if m:
+                title = m.group(2).strip().strip("#").strip()
+                level = len(m.group(1))
+                if des_level is not None and level <= des_level:
+                    des_level = None
+                if des_level is None and title == "Обозначения":
+                    des_level = level
+                head = title
+            continue
+        para.append(ln.strip())
+    return None
+
+
 def declared_sets(readme_text: str) -> Optional[List[str]]:
     """Имена наборов из абзаца раздела «Обозначения» обзора модели данных; None — абзаца нет."""
     lines = readme_text.splitlines()
@@ -140,9 +186,7 @@ def declared_sets(readme_text: str) -> Optional[List[str]]:
     if para and level is not None:
         paras.append(" ".join(para))
     for p in paras:
-        if "«Допустимый алфавит»" not in p:
-            continue
-        m = re.search(r"наборы символов:\s*", p)
+        m = _sets_para(p)
         if not m:
             continue
         rest = p[m.end():]
@@ -196,6 +240,7 @@ def elements(record: str) -> List[Tuple[str, bool, str]]:
     out: List[Tuple[str, bool, str]] = []
     for seg in _BR_RE.split(s):
         stop = False
+        seg = _SEG_ITEM_RE.sub("", seg, count=1)
         for el in _split_top(seg):
             if _LABEL_RE.match(el):
                 stop = True  # подпись следом («Допустимые значения:») — конец записи
@@ -332,9 +377,21 @@ def check_charset_names(docs: Path) -> Tuple[List[str], Dict[str, int]]:
     if not cnt["records"]:
         return [], cnt
     cnt["undeclared_parts"] = len(undeclared)
-    rows = [f"   ⚠ {ov.relative_to(docs).parent.parent.as_posix()}: перечень наборов не объявлен — записей "
-            f"«Допустимый алфавит» {n}, абзаца в «Обозначениях» {ov.relative_to(docs).as_posix()} нет; "
-            "имена не сверялись" for ov, n in sorted(undeclared.items())]
+    rows = []
+    for ov, n in sorted(undeclared.items()):
+        part, ov_rel = ov.relative_to(docs).parent.parent.as_posix(), ov.relative_to(docs).as_posix()
+        try:
+            stray = stray_sets_heading(_fs.read_text(ov, encoding="utf-8", errors="replace"))
+        except OSError:
+            stray = None
+        if stray is None:
+            rows.append(f"   ⚠ {part}: перечень наборов не объявлен — записей «Допустимый алфавит» {n}, "
+                        f"абзаца в «Обозначениях» {ov_rel} нет; имена не сверялись")
+        else:
+            where = f"под заголовком «{stray}»" if stray else "до первого заголовка"
+            rows.append(f"   ⚠ {part}: перечень наборов не объявлен — записей «Допустимый алфавит» {n}; "
+                        f"абзац о наборах в {ov_rel} стоит вне раздела «Обозначения» ({where}) — нужен "
+                        "раздел с заголовком «Обозначения»; имена не сверялись")
     # строка-указатель (доработка 2 «Точек» 02.12): только у части с объявленным перечнем — у части без
     # абзаца одна причина даёт одну строку «перечень наборов не объявлен»
     ptr_rows = [f"   ⚠ {ov.relative_to(docs).parent.parent.as_posix()}: документов вне data-model с записью "

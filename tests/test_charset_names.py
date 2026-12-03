@@ -282,3 +282,94 @@ def test_verdict_untouched(tmp_path):
     docs = kit(tmp_path, {"srs/bc-a/data-model/ent-001.md": card("Латиница")})
     rep, ok = selfcheck._kc_charset_names(type("C", (), {"docs": docs})())
     assert ok is True and any("Латиница" in ln for ln in rep), rep
+
+
+# ------------------------------------------- пункт списка внутри ячейки (постановка «Точек» 03.12)
+
+@pytest.mark.parametrize("mark", ["-", "*", "+", "•"])
+def test_list_item_marker_in_cell_is_not_part_of_name(mark):
+    cell = f"<br>{mark} Цифры<br>{mark} Русские буквы<br>{mark} Спец символы"
+    assert [el for el, _l, _s in elements(cell)] == ["Цифры", "Русские буквы", "Спец символы"]
+    assert bad_of(cell) == []
+
+
+@pytest.mark.parametrize("cell", ["<br>- Цифры<br>- \"_\" (подчёркивание)",
+                                  "<br>- Цифры<br>- '_' (подчёркивание)",
+                                  "<br>- Цифры<br>- подчёркивание ('_')"])
+def test_list_item_with_single_symbol_silent(cell):
+    assert bad_of(cell) == []
+
+
+def test_list_item_name_outside_list_warns_without_marker(tmp_path):
+    cell = "<br>- Цифры<br>- Латиница"
+    assert bad_of(cell) == ["Латиница"]
+    docs = kit(tmp_path, {"srs/bc-a/data-model/ent-001.md": card(cell)})
+    rep, cnt = check_charset_names(docs)
+    assert cnt["bad"] == 1 and any("не из перечня: «Латиница» (" in ln for ln in rep), rep
+
+
+def test_list_item_name_as_link_warns(tmp_path):
+    docs = kit(tmp_path, {"srs/bc-a/data-model/ent-001.md":
+                          card("<br>- [Цифры](https://example/dictionaries.md#наборы)")})
+    rep, cnt = check_charset_names(docs)
+    assert cnt["linked"] == 1 and any("имя набора со ссылкой: «Цифры»" in ln for ln in rep), rep
+
+
+@pytest.mark.parametrize("cell, kept", [
+    ("<br>-Цифры", "-Цифры"),                  # знак без пробела
+    ("Цифры<br>-", "-"),                       # текста следом нет
+    ("Цифры<br>+ ", "+"),
+    ("Цифры, - , +", "-"),                     # знак не в начале сегмента
+])
+def test_marker_not_stripped(cell, kept):
+    assert kept in [el for el, _l, _s in elements(cell)]
+
+
+# ------------------------------------ абзац о наборах вне «Обозначений» (постановка «Точек» 03.12)
+
+def _undeclared_row(tmp_path, readme):
+    docs = kit(tmp_path, {"srs/bc-a/data-model/ent-001.md": card("Латиница")}, readme=readme)
+    rep, cnt = check_charset_names(docs)
+    rows = [ln for ln in rep if "перечень наборов не объявлен" in ln]
+    assert len(rows) == 1 and cnt["undeclared_parts"] == 1 and cnt["bad"] == 0, rep
+    return rows[0]
+
+
+def test_paragraph_under_other_heading_named_in_row(tmp_path):
+    row = _undeclared_row(tmp_path, README.replace("### Обозначения", "### Обозначения ограничений"))
+    assert row == ("   ⚠ srs/bc-a: перечень наборов не объявлен — записей «Допустимый алфавит» 1; абзац о "
+                   "наборах в srs/bc-a/data-model/README.md стоит вне раздела «Обозначения» (под заголовком "
+                   "«Обозначения ограничений») — нужен раздел с заголовком «Обозначения»; имена не сверялись")
+
+
+def test_paragraph_before_first_heading(tmp_path):
+    para = README.split("### Обозначения\n\n", 1)[1].split("\n\n## ER", 1)[0]
+    row = _undeclared_row(tmp_path, "---\nid: DM-000\n---\n\n" + para + "\n\n# Модель данных\n\nтекст\n")
+    assert "(до первого заголовка)" in row, row
+
+
+def test_no_paragraph_row_unchanged(tmp_path):
+    row = _undeclared_row(tmp_path, "# Модель\n\n### Обозначения\n\nВ колонках «Обяз.»: Да / Нет.\n")
+    assert row == ("   ⚠ srs/bc-a: перечень наборов не объявлен — записей «Допустимый алфавит» 1, абзаца в "
+                   "«Обозначениях» srs/bc-a/data-model/README.md нет; имена не сверялись")
+
+
+def test_paragraph_in_designations_declared_no_row(tmp_path):
+    docs = kit(tmp_path, {"srs/bc-a/data-model/ent-001.md": card("Цифры")})
+    rep, cnt = check_charset_names(docs)
+    assert cnt["undeclared_parts"] == 0 and rep[0].startswith("✓"), rep
+
+
+@pytest.mark.parametrize("wrap", [("```text\n", "\n```"), ("<!--\n", "\n-->")])
+def test_paragraph_in_code_or_comment_gives_old_row(tmp_path, wrap):
+    para = README.split("### Обозначения\n\n", 1)[1].split("\n\n## ER", 1)[0]
+    readme = "# Модель\n\n### Прочее\n\n" + wrap[0] + para + wrap[1] + "\n"
+    row = _undeclared_row(tmp_path, readme)
+    assert "абзаца в «Обозначениях»" in row and "вне раздела" not in row, row
+
+
+def test_paragraph_in_frontmatter_ignored(tmp_path):
+    para = README.split("### Обозначения\n\n", 1)[1].split("\n\n## ER", 1)[0]
+    readme = "---\nid: DM-000\nnote: >\n  " + para.replace("\n", " ") + "\n---\n\n# Модель\n"
+    row = _undeclared_row(tmp_path, readme)
+    assert "вне раздела" not in row, row
