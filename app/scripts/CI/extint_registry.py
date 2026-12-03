@@ -56,10 +56,22 @@ README папки АС (EXTINT-<AS>-000), корневой реестр сист
 систем» не трогается (одна строка `i`). EOL и BOM файла сохраняются, запись
 атомарная, неизменённый файл не перезаписывается.
 
+Режим одной папки `--as <папка>` — для захода, который готовит карточку одной АС
+(этап базового контракта в изменении по постановке): чужие реестры не читаются как
+предмет работы и не меняются. С `--write` пересобирается только README этой папки
+(и README её каналов), в корневом реестре систем меняется одна строка — строка этой
+папки; прочие строки корневого реестра и README прочих папок остаются байт в байт,
+в том числе когда они расходятся с карточками. Строки папки в корневом реестре нет —
+она вставляется по порядку имён папок; ширина колонок — по строке заголовка таблицы
+(при более длинном значении строка шире таблицы; выравнивание всей таблицы — полный
+`--write`). С `--check` в отчёт входят только находки по карточкам и README этой папки
+и по её строке корневого реестра; дубль `id` ищется по всему репозиторию, показывается —
+если одна из карточек дубля в этой папке. Папки с таким именем среди папок АС нет — код 2.
+
 Словарь каналов и порядок их в реестрах — шаблон канона, раздел A; здесь копия
 для разбора, расширение словаря — правкой шаблона и этой таблицы.
 
-Запуск: python extint_registry.py --repo <клон docs-external-contracts>
+Запуск: python extint_registry.py --repo <клон docs-external-contracts> [--as <папка>]
 """
 import argparse
 import os
@@ -68,7 +80,7 @@ import sys
 import tempfile
 from collections import defaultdict
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
@@ -268,7 +280,9 @@ class Report:
         self.lines.append(f"i {text}")
 
 
-def check_cards(cards: List[Card], rep: Report) -> None:
+def check_cards(cards: List[Card], rep: Report, universe: Optional[List[Card]] = None) -> None:
+    """`universe` — все карточки репозитория в режиме одной папки: дубль `id` ищется по ним,
+    показывается, если одна из карточек дубля — среди `cards`."""
     broken = [c.rel for c in cards if c.broken]
     rep.emit("✗", "шапка карточки не закрыта или отсутствует — поля не читаются", broken)
     ok = [c for c in cards if not c.broken]
@@ -285,11 +299,12 @@ def check_cards(cards: List[Card], rep: Report) -> None:
     rep.emit("⚠", "у message или common указан sync (не указывается — синхронность только у вызова)",
              [f"{c.rel}: {c.get('kind')}" for c in ok if c.get("kind") in ("message", "common") and "sync" in c.fm])
     by_id: Dict[str, List[str]] = defaultdict(list)
-    for c in ok:
+    for c in (ok if universe is None else [u for u in universe if not u.broken]):
         if c.id:
             by_id[c.id].append(c.rel)
+    own = {c.rel for c in ok}
     rep.emit("⚠", "дубль id — перенумерация отдельным решением владельца с уведомлением потребителей",
-             [f"{i}: {', '.join(v)}" for i, v in sorted(by_id.items()) if len(v) > 1])
+             [f"{i}: {', '.join(v)}" for i, v in sorted(by_id.items()) if len(v) > 1 and own & set(v)])
     # Общий базовый контракт — один на метод (решение владельца пилота 2026-11-01): дубль ID ловится
     # выше, а одинаковое название метода в одной АС под разными ID — нет (EXTINT-F1-026 и
     # EXTINT-F1-029 — одна и та же DBLINK-витрина). Название — title, без него H1 без ID; сравнение
@@ -455,7 +470,8 @@ def check_readmes(repo: Path, cards: List[Card], rep: Report) -> None:
     rep.emit("⚠", "README папки АС не ссылается на README канала", links_missing)
 
 
-def check_root(repo: Path, cards: List[Card], rep: Report) -> None:
+def check_root(repo: Path, cards: List[Card], rep: Report, only: Optional[str] = None) -> None:
+    """`only` — режим одной папки: сверяется строка этой папки, прочие строки не читаются."""
     readme = repo / "README.md"
     if not readme.is_file():
         rep.emit("⚠", "нет корневого README.md", ["README.md"])
@@ -475,6 +491,8 @@ def check_root(repo: Path, cards: List[Card], rep: Report) -> None:
     for r in sec.rows:
         fcell = r[col["Папка"]] if "Папка" in col and col["Папка"] < len(r) else ""
         folder = _link_target(fcell).strip("/").split("/")[0]
+        if only is not None and folder != only:
+            continue
         if folder not in folders:
             issues.append(f"строка без папки: {fcell or NO_VALUE}")
             continue
@@ -486,13 +504,13 @@ def check_root(repo: Path, cards: List[Card], rep: Report) -> None:
         has = (repo / folder / "README.md").is_file()
         if has != bool(_TARGET_RE.search(rcell)):
             issues.append(f"{folder}: README в реестре «{rcell or NO_VALUE}», файл {'есть' if has else 'нет'}")
-    issues += [f"папки нет в реестре: {f}/" for f in sorted(folders - seen)]
+    issues += [f"папки нет в реестре: {f}/" for f in sorted(folders - seen) if only in (None, f)]
     rep.emit("⚠", f"корневой README, «{ROOT_TITLE}» ↔ папки АС", issues)
 
 
-def check_conflicts(repo: Path, rep: Report) -> None:
+def check_conflicts(repo: Path, rep: Report, only: Optional[str] = None) -> None:
     hits = []
-    for p in sorted(repo.rglob("*.md")):
+    for p in sorted((repo if only is None else repo / only).rglob("*.md")):
         if ".git" in p.relative_to(repo).parts:
             continue
         lines = p.read_bytes().decode("utf-8", errors="replace").replace("\r\n", "\n").split("\n")
@@ -686,22 +704,32 @@ def check_readme_about(repo: Path, cards: List[Card], rep: Report) -> None:
     rep.emit("⚠", "ID карточек в ручной части README («О системе») — их дом выводимые таблицы ниже", hits)
 
 
-def check(repo: Path, limit: int = 12) -> Tuple[List[str], bool]:
-    """(отчёт, есть ⚠ или ✗)."""
-    cards = find_cards(repo)
+def scope_note(only: str) -> str:
+    return (f"i режим одной папки: {only}/ — README прочих папок и их строки корневого реестра "
+            "не сверяются и не меняются")
+
+
+def check(repo: Path, limit: int = 12, only: Optional[str] = None) -> Tuple[List[str], bool]:
+    """(отчёт, есть ⚠ или ✗). `only` — режим одной папки АС (имя папки)."""
+    all_cards = find_cards(repo)
+    cards = all_cards if only is None else [c for c in all_cards if c.as_dir.name == only]
     rep = Report(limit)
-    check_cards(cards, rep)
+    if only is not None:
+        rep.lines.append(scope_note(only))
+    check_cards(cards, rep, None if only is None else all_cards)
     check_readmes(repo, cards, rep)
     check_readme_about(repo, cards, rep)
-    check_root(repo, cards, rep)
+    check_root(repo, all_cards, rep, only)
     check_consumers(cards, rep)
     check_base_content(cards, rep)
-    check_conflicts(repo, rep)
-    note = _skipped_note(repo)
+    check_conflicts(repo, rep, only)
+    note = _skipped_note(repo) if only is None else ""
     if note:
         rep.lines.append(note)
-    n_as = len(as_dirs(repo))
-    total = f"ИТОГО: АС {n_as}, карточек {len(cards)}; ✗ {rep.fail}, ⚠ {rep.warn}"
+    if only is None:
+        total = f"ИТОГО: АС {len(as_dirs(repo))}, карточек {len(cards)}; ✗ {rep.fail}, ⚠ {rep.warn}"
+    else:
+        total = f"ИТОГО (папка {only}/): карточек {len(cards)}; ✗ {rep.fail}, ⚠ {rep.warn}"
     if not rep.fail and not rep.warn:
         rep.lines.append("✓ реестры и шапки карточек сходятся")
     rep.lines.append(total)
@@ -860,8 +888,56 @@ def rebuild_readme(text: str, cards: List[Card]) -> str:
     return eol.join(lines)
 
 
-def write(repo: Path) -> Tuple[List[str], int]:
-    """(отчёт, код): 0 — записано или без изменений, 2 — есть отказы (эти файлы не тронуты)."""
+_CELL_SPLIT_RE = re.compile(r"(?<!\\)\|")
+
+
+def _root_row_update(lines: List[str], span: Tuple[int, int], folder: str,
+                     row_of: Callable[[str], List[str]]) -> Tuple[List[str], str]:
+    """Режим одной папки: в таблице «Реестр систем» меняется (или вставляется по порядку имён
+    папок) одна строка — строка `folder`; прочие строки таблицы — как были. `row_of(имя из
+    строки или "")` → ячейки по ROOT_COLS. Возврат: (строки файла, причина отказа или "")."""
+    s, e = span
+    t0 = next((i for i in range(s + 1, e) if lines[i].lstrip().startswith("|")), None)
+    if t0 is None:
+        return lines, "таблицы в разделе нет"
+    t1 = t0
+    while t1 < e and lines[t1].lstrip().startswith("|"):
+        t1 += 1
+    header = table_cells(lines[t0].strip())
+    col = {h: n for n, h in enumerate(header)}
+    missing = [h for h in ROOT_COLS if h not in col]
+    if missing:
+        return lines, "нет колонок: " + ", ".join(missing)
+    # ширина колонок — по строке заголовка (таблица, собранная утилитой, выровнена по ней)
+    raw = _CELL_SPLIT_RE.split(lines[t0].strip())[1:-1]
+    widths = [max(len(x) - 2, 3) for x in raw] if len(raw) == len(header) else [3] * len(header)
+
+    def render(cells: Dict[str, str], base: Optional[List[str]] = None) -> str:
+        out = list(base) if base and len(base) == len(header) else [NO_VALUE] * len(header)
+        for h in ROOT_COLS:
+            out[col[h]] = cells[h]
+        return "| " + " | ".join(c.ljust(widths[n]) for n, c in enumerate(out)) + " |"
+
+    def folder_of(i: int) -> Tuple[str, List[str]]:
+        cells = table_cells(lines[i].strip())
+        fcell = cells[col["Папка"]] if col["Папка"] < len(cells) else ""
+        return _link_target(fcell).strip("/").split("/")[0], cells
+
+    insert_at = t1
+    for i in range(t0 + 2, t1):
+        name, cells = folder_of(i)
+        if name == folder:
+            kept = cells[col["Система"]] if col["Система"] < len(cells) else ""
+            new = render(dict(zip(ROOT_COLS, row_of(kept))), cells)
+            return (lines if new == lines[i] else lines[:i] + [new] + lines[i + 1:]), ""
+        if insert_at == t1 and name > folder:
+            insert_at = i
+    return lines[:insert_at] + [render(dict(zip(ROOT_COLS, row_of(""))))] + lines[insert_at:], ""
+
+
+def write(repo: Path, only: Optional[str] = None) -> Tuple[List[str], int]:
+    """(отчёт, код): 0 — записано или без изменений, 2 — есть отказы (эти файлы не тронуты).
+    `only` — режим одной папки АС: README этой папки и одна её строка корневого реестра."""
     cards = find_cards(repo)
     names = system_names(repo)
     by_dir: Dict[Path, List[Card]] = defaultdict(list)
@@ -873,6 +949,8 @@ def write(repo: Path) -> Tuple[List[str], int]:
     for d in sorted(by_dir):
         rel = d.relative_to(repo).as_posix()
         dc = by_dir[d]
+        if only is not None and dc[0].as_dir.name != only:
+            continue
         why = []
         broken = [c.path.name for c in dc if c.broken]
         nokind = [c.path.name for c in dc if not c.broken and c.get("kind") not in KINDS]
@@ -917,6 +995,23 @@ def write(repo: Path) -> Tuple[List[str], int]:
         if ROOT_TITLE not in parse_sections(text):
             root_note = (f"i корневой README: нет раздела «{ROOT_TITLE}» — реестр систем не пересобран "
                          "(перевод корня — отдельным заходом)")
+        elif only is not None:
+            d = repo / only
+            n_cards = sum(1 for c in cards if c.as_dir.name == only)
+            has = (d / "README.md").is_file()
+
+            def row_of(kept: str) -> List[str]:
+                return [kept or _esc(names.get(only, only.upper())), f"[`{only}/`]({only}/)",
+                        f"[README]({only}/README.md)" if has else NO_VALUE, str(n_cards)]
+            lines = text.replace("\r\n", "\n").split("\n")
+            new_lines, why_root = _root_row_update(lines, _section_span(lines, ROOT_TITLE), only, row_of)
+            if why_root:
+                refused.append(f"README.md («{ROOT_TITLE}»): {why_root} — строка {only}/ не записана")
+            else:
+                new = ("\r\n" if "\r\n" in text else "\n").join(new_lines)
+                if new != text:
+                    _write_atomic(root, new, bom)
+                    written.append(f"README.md («{ROOT_TITLE}», строка {only}/)")
         else:
             sec = parse_sections(text)[ROOT_TITLE]
             col = {h: n for n, h in enumerate(sec.header)}
@@ -947,7 +1042,7 @@ def write(repo: Path) -> Tuple[List[str], int]:
                 if new != text:
                     _write_atomic(root, new, bom)
                     written.append("README.md («Реестр систем»)")
-    report: List[str] = []
+    report: List[str] = [scope_note(only)] if only is not None else []
     if refused:
         report.append(f"✗ --write отказывает ×{len(refused)} — эти файлы не тронуты:")
         report += [f"   {x}" for x in refused]
@@ -959,7 +1054,7 @@ def write(repo: Path) -> Tuple[List[str], int]:
         report += [f"   {x}" for x in written]
     if root_note:
         report.append(root_note)
-    skipped = _skipped_note(repo)
+    skipped = _skipped_note(repo) if only is None else ""
     if skipped:
         report.append(skipped)
     if not (refused or created or written):
@@ -977,15 +1072,23 @@ def main(argv: Optional[List[str]] = None) -> int:
                       help="пересобрать выводимые таблицы README АС и корневого реестра систем")
     ap.add_argument("--limit", type=int, default=12,
                     help="строк перечня на находку в --check (0 — все; по умолчанию 12)")
+    ap.add_argument("--as", dest="only", metavar="ПАПКА",
+                    help="режим одной папки АС (имя папки, например bsk): --check показывает только её "
+                         "находки, --write меняет только её README и её строку корневого реестра")
     args = ap.parse_args(argv)
     if not args.repo.is_dir():
         print(f"✗ нет каталога репозитория: {args.repo}")
         return 2
+    only = args.only.strip().strip("/\\") if args.only else None
+    if only is not None and only not in {d.name for d in as_dirs(args.repo)}:
+        print(f"✗ нет папки АС «{only}» в {args.repo}: папка АС — каталог верхнего уровня с карточками "
+              "extint-*.md или README с type: external-integration-registry")
+        return 2
     if args.write:
-        report, code = write(args.repo)
+        report, code = write(args.repo, only)
         print("\n".join(report))
         return code
-    report, bad = check(args.repo, args.limit)
+    report, bad = check(args.repo, args.limit, only)
     print("\n".join(report))
     return 1 if bad else 0
 

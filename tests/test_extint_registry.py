@@ -438,3 +438,152 @@ def test_write_inserts_message_and_common_sections_in_template_order(tmp_path):
     t = (repo / "abc/README.md").read_text(encoding="utf-8")
     pos = [t.index(h) for h in ("## Операции", "## Сообщения и файлы", "## Общие форматы и коды", "## Примеры обмена")]
     assert code == 0 and pos == sorted(pos), (report, pos)
+
+
+# ---------------------------------------------------------------- режим одной папки (--as)
+
+def two_as_repo(tmp_path: Path) -> Path:
+    """Две папки АС. `abc` — своя: новая карточка 004 без строки в README. `xyz` — чужая: её README
+    и строка корневого реестра расходятся с карточками (как реестры trunk на 02.12.2026)."""
+    repo = clean_repo(tmp_path)
+    w(repo / "abc/extint-abc-004-new.md", card("EXTINT-ABC-004", "Новая операция"))
+    w(repo / "xyz/extint-xyz-001-op.md", card("EXTINT-XYZ-001", "Чужая операция", channel="kafka", sync="async"))
+    w(repo / "xyz/extint-xyz-002-op.md", card("EXTINT-XYZ-002", "Чужая вторая"))
+    w(repo / "xyz/README.md", readme("XYZ", [
+        ("EXTINT-XYZ-001", "Прежнее название", "kafka", "async", "extint-xyz-001-op.md")]))
+    w(repo / "README.md", "# Внешние интеграции\n\n## Реестр систем\n\n" + "\n".join(er.aligned(
+        er.ROOT_COLS, [["АС АБЦ", "[`abc/`](abc/)", "[README](abc/README.md)", "3"],
+                       ["АС Икс", "[`xyz/`](xyz/)", "[README](xyz/README.md)", "7"]])) + "\n\n## Прочее\n\nХвост.\n")
+    return repo
+
+
+def test_write_one_folder_leaves_other_folders_bytes(tmp_path):
+    """Главный случай: чужой README и чужая строка корневого реестра расходятся с карточками —
+    в режиме одной папки они остаются байт в байт, своя папка пересобрана."""
+    repo = two_as_repo(tmp_path)
+    foreign = (repo / "xyz/README.md").read_bytes()
+    root_before = (repo / "README.md").read_text(encoding="utf-8").split("\n")
+    report, code = er.write(repo, "abc")
+    assert code == 0, report
+    assert report[0].startswith("i режим одной папки: abc/"), report
+    assert (repo / "xyz/README.md").read_bytes() == foreign
+    assert "extint-abc-004-new.md" in (repo / "abc/README.md").read_text(encoding="utf-8")
+    root_after = (repo / "README.md").read_text(encoding="utf-8").split("\n")
+    changed = [(a, b) for a, b in zip(root_before, root_after) if a != b]
+    assert len(root_before) == len(root_after) and len(changed) == 1, changed
+    assert "[`abc/`](abc/)" in changed[0][1] and "| 4 " in changed[0][1], changed
+    assert any("[`xyz/`](xyz/)" in ln and "| 7 " in ln for ln in root_after), root_after
+    assert "xyz" not in "\n".join(report), report
+
+
+def test_write_whole_repo_still_rebuilds_all_folders(tmp_path):
+    """Ограничитель: без --as поведение прежнее — пересобираются все папки и все строки корня."""
+    repo = two_as_repo(tmp_path)
+    report, code = er.write(repo)
+    assert code == 0, report
+    assert "extint-xyz-002-op.md" in (repo / "xyz/README.md").read_text(encoding="utf-8")
+    t = (repo / "README.md").read_text(encoding="utf-8")
+    assert any("[`xyz/`](xyz/)" in ln and "| 2 " in ln for ln in t.split("\n")), t
+
+
+def test_write_one_folder_is_idempotent(tmp_path):
+    repo = two_as_repo(tmp_path)
+    er.write(repo, "abc")
+    snap = {p: p.read_bytes() for p in repo.rglob("*.md")}
+    report, code = er.write(repo, "abc")
+    assert code == 0 and "файлы не перезаписаны" in "\n".join(report), report
+    assert all(p.read_bytes() == b for p, b in snap.items())
+
+
+def test_write_one_folder_inserts_missing_root_row_in_folder_order(tmp_path):
+    """Новая папка АС: строки в корневом реестре нет — вставляется по порядку имён папок,
+    README создаётся по шаблону; чужие строки не меняются."""
+    repo = two_as_repo(tmp_path)
+    w(repo / "mid/extint-mid-001-op.md", card("EXTINT-MID-001", "Операция"))
+    before = (repo / "README.md").read_text(encoding="utf-8").split("\n")
+    report, code = er.write(repo, "mid")
+    assert code == 0, report
+    assert (repo / "mid/README.md").is_file()
+    after = (repo / "README.md").read_text(encoding="utf-8").split("\n")
+    added = [ln for ln in after if ln not in before]
+    assert len(after) == len(before) + 1 and len(added) == 1, added
+    assert "[`mid/`](mid/)" in added[0] and "[README](mid/README.md)" in added[0] and "| 1 " in added[0], added
+    order = [ln.split("[`")[1].split("/")[0] for ln in after if "[`" in ln]
+    assert order == ["abc", "mid", "xyz"], order
+    assert [ln for ln in before if ln not in after] == []
+
+
+def test_write_one_folder_keeps_unaligned_foreign_rows(tmp_path):
+    """Корневая таблица, набранная руками без выравнивания: чужие строки и заголовок — как были."""
+    repo = two_as_repo(tmp_path)
+    w(repo / "README.md", root([("Ручное имя АБЦ", "abc", 1), ("АС Икс", "xyz", 7)]))
+    before = (repo / "README.md").read_text(encoding="utf-8").split("\n")
+    report, code = er.write(repo, "abc")
+    assert code == 0, report
+    after = (repo / "README.md").read_text(encoding="utf-8").split("\n")
+    changed = [(a, b) for a, b in zip(before, after) if a != b]
+    assert len(changed) == 1 and "Ручное имя АБЦ" in changed[0][1] and "| 4 " in changed[0][1], changed
+
+
+def test_write_one_folder_keeps_crlf_of_root(tmp_path):
+    repo = two_as_repo(tmp_path)
+    rd = repo / "README.md"
+    rd.write_bytes(rd.read_text(encoding="utf-8").replace("\n", "\r\n").encode("utf-8"))
+    report, code = er.write(repo, "abc")
+    assert code == 0, report
+    b = rd.read_bytes()
+    assert b.count(b"\n") == b.count(b"\r\n") and b"| 4 " in b, b[:120]
+
+
+def test_write_one_folder_ignores_foreign_root_row_without_folder(tmp_path):
+    """Чужая строка корня без папки в полном режиме — отказ; в режиме одной папки это не её дело."""
+    repo = two_as_repo(tmp_path)
+    t = (repo / "README.md").read_text(encoding="utf-8")
+    w(repo / "README.md", t.replace("\n\n## Прочее", "\n| Снятая АС | [`gone/`](gone/) | — | 2 |\n\n## Прочее"))
+    report, code = er.write(repo, "abc")
+    assert code == 0, report
+    assert "[`gone/`](gone/)" in (repo / "README.md").read_text(encoding="utf-8")
+    _report, code_all = er.write(repo)
+    assert code_all == 2
+
+
+def test_check_one_folder_reports_only_its_findings(tmp_path):
+    repo = two_as_repo(tmp_path)
+    all_lines, bad_all = er.check(repo, limit=0)
+    assert bad_all and "xyz/" in "\n".join(all_lines)
+    lines, bad = er.check(repo, limit=0, only="abc")
+    t = "\n".join(lines)
+    assert bad and "abc/extint-abc-004-new.md" in t and "abc: карточек в реестре 3, в папке 4" in t, t
+    assert "xyz" not in t, t
+    assert lines[-1] == "ИТОГО (папка abc/): карточек 4; ✗ 0, ⚠ 2", lines[-1]
+
+
+def test_check_one_folder_clean_after_write(tmp_path):
+    """После --write --as своя папка сходится, хотя репозиторий в целом — нет."""
+    repo = two_as_repo(tmp_path)
+    er.write(repo, "abc")
+    lines, bad = er.check(repo, limit=0, only="abc")
+    assert not bad and lines[-2] == "✓ реестры и шапки карточек сходятся", lines
+    assert er.check(repo, limit=0)[1]
+
+
+def test_check_one_folder_sees_duplicate_id_in_other_folder(tmp_path):
+    """Дубль id ищется по всему репозиторию; чужой дубль без участия своей папки не показывается."""
+    repo = two_as_repo(tmp_path)
+    er.write(repo)
+    w(repo / "xyz/extint-xyz-003-dup.md", card("EXTINT-ABC-001", "Чужой дубль"))
+    w(repo / "xyz/extint-xyz-004-a.md", card("EXTINT-XYZ-009", "Чужая пара один"))
+    w(repo / "xyz/extint-xyz-005-b.md", card("EXTINT-XYZ-009", "Чужая пара два"))
+    t = "\n".join(er.check(repo, limit=0, only="abc")[0])
+    assert "дубль id" in t and "EXTINT-ABC-001: abc/extint-abc-001-op.md, xyz/extint-xyz-003-dup.md" in t, t
+    assert "EXTINT-XYZ-009" not in t, t
+
+
+def test_main_one_folder_unknown_folder_is_launch_error(tmp_path, capsys):
+    repo = two_as_repo(tmp_path)
+    snap = {p: p.read_bytes() for p in repo.rglob("*.md")}
+    assert er.main(["--repo", str(repo), "--write", "--as", "nope"]) == 2
+    assert "нет папки АС «nope»" in capsys.readouterr().out
+    assert all(p.read_bytes() == b for p, b in snap.items())
+    assert er.main(["--repo", str(repo), "--write", "--as", "abc/"]) == 0
+    assert er.main(["--repo", str(repo), "--check", "--as", "abc"]) == 0
