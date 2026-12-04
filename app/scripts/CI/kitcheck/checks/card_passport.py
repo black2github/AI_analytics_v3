@@ -264,10 +264,140 @@ def _drop_foreign_items(cell: str, own: str) -> Tuple[str, int]:
     return _LI_RE.sub(repl, cell), n
 
 
+_API_PATH_RE = re.compile(r"(?i)\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s*(/[^\s`]+)")
+_API_LINE_RE = re.compile(
+    r"(?i)^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s*(/[^\s]+)\s+[-–—]\s+(.+)$")
+_API_VERSION_RE = re.compile(r"/v\d+(?:\.\d+)?(?=/|$)")
+
+
+def _same_api_path(source_path: str, matrix_path: str) -> bool:
+    """Версия, добавленная в матрице к пути без версии в источнике, допустима."""
+    if source_path == matrix_path:
+        return True
+    return (not _API_VERSION_RE.search(source_path)
+            and source_path == _API_VERSION_RE.sub("", matrix_path))
+
+
+def _traced_api_actions(md: str, matrix_section: str, consumer_id: str
+                        ) -> Optional[Tuple[List[str], str]]:
+    """Подтверждённые операции и остаток ячейки для обычной сверки К-25d.
+
+    Недостаточно одного совпадения: каждая техническая строка должна быть
+    привязана к этой функции в разделе API матрицы.
+    """
+    if not matrix_section or not consumer_id:
+        return None
+    covered = []
+    own_id = re.compile(r"(?<![\w.-])" + re.escape(consumer_id) + r"(?![\w.-])")
+    for line in matrix_section.splitlines():
+        if not line.lstrip().startswith("|"):
+            continue
+        cells = table_cells(line.strip())
+        if len(cells) < 2 or not own_id.search(cells[1]):
+            continue
+        match = _API_PATH_RE.search(cells[0])
+        if match:
+            covered.append((match.group(1).upper(), match.group(2)))
+    if not covered:
+        return None
+    actions = []
+    remainder = []
+    for line in md.splitlines():
+        candidate = re.sub(r"^[ \t]*[-+*]\s+", "", line.strip()).replace("`", "")
+        match = _API_LINE_RE.fullmatch(candidate)
+        if match is None:
+            remainder.append(line)
+            continue
+        if not any(match.group(1).upper() == method
+                   and _same_api_path(match.group(2), path) for method, path in covered):
+            return None
+        actions.append(match.group(3))
+    return (actions, "\n".join(remainder).strip()) if actions else None
+
+
+def _action_words(text: str) -> List[str]:
+    return re.findall(r"\w+", _norm_cell(text).replace("_", " ").replace("-", " "))
+
+
+def _ordered_words(need: List[str], have: List[str]) -> bool:
+    pos = 0
+    for word in have:
+        if word == need[pos]:
+            pos += 1
+            if pos == len(need):
+                return True
+    return False
+
+
+def _missing_api_action(card_text: str, actions: List[str]) -> str:
+    """У каждой операции должен быть свой конечный пункт действия в функции.
+
+    Контекст родительских пунктов учитывается: действие может быть названо в
+    шаге, а объект — во вложенном пункте. Соседние ветви не смешиваются.
+    """
+    leaves = []
+    stack = []
+    for line in card_text.splitlines():
+        if line.startswith("#"):
+            stack.clear()
+        bullet = re.match(r"^(\s*)[-+*]\s+(.+)$", line)
+        if bullet:
+            indent = len(bullet.group(1).expandtabs(2))
+            while stack and stack[-1][0] >= indent:
+                stack.pop()
+            if stack:
+                leaves[stack[-1][2]][2] = False
+            words = _action_words(bullet.group(2))
+            context = [word for _level, parent, _idx in stack for word in parent] + words
+            idx = len(leaves)
+            leaves.append([words, context, True])
+            stack.append((indent, words, idx))
+        elif line.strip() and not line.lstrip().startswith("|"):
+            words = _action_words(line)
+            leaves.append([words, words, True])
+    candidates = []
+    for action in actions:
+        need = _action_words(action)
+        if not need:
+            return action
+        obj = need[1:] or need
+        choices = []
+        for idx, (words, context, leaf) in enumerate(leaves):
+            if not leaf or len(words) < len(obj):
+                continue
+            if (any(words[i:i + len(obj)] == obj
+                    for i in range(len(words) - len(obj) + 1))
+                    and _ordered_words(need, context)):
+                choices.append(idx)
+        if not choices:
+            return action
+        candidates.append(choices)
+    order = sorted(range(len(actions)), key=lambda i: len(candidates[i]))
+    owner = {}
+
+    def assign(action: int, seen: set) -> bool:
+        for leaf in candidates[action]:
+            if leaf in seen:
+                continue
+            seen.add(leaf)
+            previous = owner.get(leaf)
+            if previous is None or assign(previous, seen):
+                owner[leaf] = action
+                return True
+        return False
+
+    for action in order:
+        if not assign(action, set()):
+            return actions[action]
+    return ""
+
+
 def check_heavy_pair_structure(card_text: str,
                                src_text: str,
                                own_contour: str = "",
-                               call_texts: Optional[List[Tuple[str, str]]] = None
+                               call_texts: Optional[List[Tuple[str, str]]] = None,
+                               api_matrix_section: str = "", consumer_id: str = "",
+                               action_text: Optional[str] = None
                                ) -> Tuple[List[str], bool]:
     """К-25d (обобщение): профиль КАЖДОЙ лейбл-секции тяжёлой пары
     (найденной по началу содержимого, лейбл безразличен) обязан
@@ -280,7 +410,11 @@ def check_heavy_pair_structure(card_text: str,
     call_texts — карточки вызова потребителей базового контракта (--call; постановка 2026-11-18,
     класс Б): ячейка, ни одна проба которой не найдена в контракте, а все пробы стоят в одной
     карточке вызова, — i-строка с лейблом и именем карточки вместо ✗. Частичное вхождение —
-    как прежде. Список лейблов не ведётся: признак — содержимое."""
+    как прежде. Список лейблов не ведётся: признак — содержимое.
+
+    api_matrix_section и consumer_id подтверждают техническую адресацию
+    собственных операций; action_text ограничивает сверку действий самой
+    карточкой функции, без соседних файлов группы."""
     pairs = heavy_source_pairs(src_text)
     heavy = [c for _l, c in pairs]
     labels = [_pair_label(lb) for lb, _c in pairs]
@@ -318,6 +452,8 @@ def check_heavy_pair_structure(card_text: str,
     flat_body = " ".join(_parts)
     bad = 0
     sample = ""
+    lost_action = ""
+    lost_content = ""
     report_notes: List[str] = []
     moved: List[Tuple[str, str]] = []
     if dropped:
@@ -325,6 +461,27 @@ def check_heavy_pair_structure(card_text: str,
                             "с маркером контура не этого сервиса в карточке не требуются")
     for hi, cell in enumerate(heavy):
         md = html_fragment_to_markdown(cell)
+        traced = _traced_api_actions(md, api_matrix_section, consumer_id)
+        if traced is not None:
+            actions, remainder = traced
+            own_text = action_text if action_text is not None else card_text
+            missing = _missing_api_action(own_text, actions)
+            own_flat = _flat_lines(own_text)
+            missing_content = next(
+                (probe for line in remainder.splitlines()
+                 if (probe := _flat_lines(line)) and probe not in own_flat), "")
+            if missing or missing_content:
+                bad += 1
+                sample = missing or missing_content
+                lost_action = missing
+                lost_content = missing_content
+                continue
+            report_notes.append(
+                f"i К-25d: пути собственных операций в матрице, "
+                f"действия в функции ×{len(actions)}")
+            if not remainder:
+                continue
+            md = remainder
         expected = _md_profile(md.splitlines())
         if len(expected) < 3:
             continue
@@ -417,9 +574,11 @@ def check_heavy_pair_structure(card_text: str,
             + "; ".join(f"«{lb}» ({n})" for lb, n in moved)
             + " (в контракте ни одной пробы, в карточке все; шаблон contract-call, раздел A)")
     if bad:
+        detail = (f"действие {lost_action!r} не найдено; " if lost_action else
+                  f"фрагмент {lost_content!r} не найден; " if lost_content else "")
         return (report_notes
                 + [f"содержимое/структура тяжёлых пар расходится с "
-                   f"эталоном конвертера ×{bad} (пример: "
+                   f"эталоном конвертера ×{bad} ({detail}пример: "
                    f"…{sample[:45]!r}…) — содержимое ячейки "
                    "раскладывается в соответствующий раздел шаблона с "
                    "абзацами и уровнями КАК В ЭТАЛОНЕ "

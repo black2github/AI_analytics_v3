@@ -1252,7 +1252,7 @@ def find_sources(src_root: Path) -> Optional[Path]:
 def run_selfcheck(gate: Gate, staged: Path, sources: Optional[Path],
                   strict: bool, inventory: Optional[Path] = None,
                   raw: Optional[Path] = None, bundle: Optional[Path] = None,
-                  kit: str = "") -> None:
+                  kit: str = "", catalog: Optional[Path] = None) -> None:
     """selfcheck на собранной копии комплекта. inventory — опись выгрузки источника
     (inventory.md рядом с docs/ или в корне репозитория документации, либо явный --inventory):
     в копию она не переносится, а доводы прибора по описи (копия страницы метода, страница вне
@@ -1262,7 +1262,7 @@ def run_selfcheck(gate: Gate, staged: Path, sources: Optional[Path],
     копия лежит во временном каталоге, по её месту комплект не определить — передаётся явно."""
     try:
         report, ok = sc.run(staged, sources, strict=strict, inventory=inventory,
-                            raw=raw, bundle=bundle, kit=kit)
+                            raw=raw, bundle=bundle, kit=kit, catalog=catalog)
     except Exception as e:  # noqa: BLE001
         gate.add("✗", "ПРИБОР", f"selfcheck упал: {e!r} — комплект не проверен")
         return
@@ -1897,7 +1897,8 @@ def run_gate(src_root: Path, docs_name: str = "docs", out: Optional[Path] = None
                      "с источником; задайте --sources")
         kit_files = kit_inventory(gate, docs, inventory)
         if not after_step:
-            run_selfcheck(gate, staged, sources, strict, kit_files[0], raw, bundle, kit)
+            run_selfcheck(gate, staged, sources, strict, kit_files[0], raw, bundle, kit,
+                          catalog)
         check_transfer_conditions(gate, src_root, docs, staged, docs_repo,
                                   sources, questions, kit)
         # каталог сервисов: явный --catalog сильнее каталога канона рядом с прибором

@@ -777,3 +777,15 @@ def test_co_covers_patterns():
     assert not tg._co_covers("/countries/", "branches")
     assert not tg._co_covers("*.md", "branches")
     assert not tg._co_covers("/a/branches/", "branches")
+
+
+def test_catalog_option_is_forwarded_to_selfcheck(tmp_path, monkeypatch, platform_catalog):
+    seen = []
+
+    def fake_run(_docs, _sources, **kwargs):
+        seen.append(kwargs.get("catalog"))
+        return ["ИТОГО: файлов 0 — ✓ 0, ✗ 0, ⚠ 0; вердикт: OK"], True
+
+    monkeypatch.setattr(tg.sc, "run", fake_run)
+    _run(make_src(tmp_path), catalog=platform_catalog)
+    assert seen == [platform_catalog]

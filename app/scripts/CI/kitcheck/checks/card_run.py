@@ -13,6 +13,7 @@ from ..core import Check, run_checks
 from ..html import _fm_head
 from ..md import _kit_md, page_ids, read_frontmatter, strip_html_comments
 from .card_common import _norm_ws
+from .catalog_api import api_section
 from .card_form import (
     _fc_blank_line_table_breaks, _fc_blockquote_indented_code, _fc_confluence_ui_artifacts,
     _fc_duplicate_headers, _fc_empty_tables, _fc_figma_mockups, _fc_flattened_attributes,
@@ -731,12 +732,15 @@ def _rc_source_comparison(fx: "_SourceCtx") -> Tuple[List[str], bool]:
         # секциями 1.1… дали ложные «отсутствуют 72 из 72»). Тип не
         # распознан — консервативно применяем.
         m_type = re.search(r"^type:\s*([\w-]+)", _fm_head(card_text), re.M)
+        card_id = re.search(r"^id:\s*['\"]?([\w.-]+)", _fm_head(card_text), re.M)
         steps_apply = (m_type is None or m_type.group(1) in
                        {"process", "agent", "function", "notification"})
         debts_text = ""
         if docs_root is not None and (Path(docs_root) / "traceability-matrix.md").is_file():
             debts_text = _fs.read_text(Path(docs_root) / "traceability-matrix.md",
                                        encoding="utf-8", errors="replace")
+        api_matrix = (api_section(debts_text)
+                      if m_type is not None and m_type.group(1) == "function" else None)
         # тонкая карточка вызова (шаблон contract-call, решение владельца канона
         # 2026-11-01, КК CALL-EXT-007…034): состав параметров и примеры — в базовом
         # контракте / на странице среза, имена параметров HTML-сеток и литералы из
@@ -939,7 +943,10 @@ def _rc_source_comparison(fx: "_SourceCtx") -> Tuple[List[str], bool]:
         if not holder_base:
             hp_report, hp_ok = check_heavy_pair_structure(
                 combined, src_text, own_contour=_copy_method_page_contour(src_text, docs_root, fx.inventory),
-                call_texts=call_texts)
+                call_texts=call_texts,
+                api_matrix_section=api_matrix[1] if api_matrix else "",
+                consumer_id=card_id.group(1) if card_id else "",
+                action_text=card_text)
             report.extend(hp_report)
             ok = ok and hp_ok
         # К-26: по-шаговая структура тел (типы с поведением)
