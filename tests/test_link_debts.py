@@ -724,3 +724,61 @@ def test_other_issue_kinds_unchanged_by_plan_guard(tmp_path):
     make(tmp_path / "migration-plan.md", _PLAN)
     report, ok = check(docs / "traceability-matrix.md", docs)
     assert ok and not any("вне плана»" in r for r in report), report
+
+
+def _registry_link_docs(tmp_path, file_cell, make_card=True):
+    docs = tmp_path / "docs"
+    make(docs / "traceability-matrix.md",
+         "# Матрица\n\n## 1. Реестр ID\n\n| ID | Название | Файл | Базовый контракт |\n"
+         "|---|---|---|---|\n"
+         "| CALL-EXT-014 | Сведения о состоянии контракта | " + file_cell + " | — |\n\n"
+         "## Долги по ссылкам\n\n| Артефакт | Цель | Причина |\n|---|---|---|\n"
+         "| CALL-EXT-014 | — | нет целевого артефакта function «Функция расчёта срока» — "
+         "требуется заход create-function |\n")
+    if make_card:
+        make(docs / "srs/contract-call/external/call-ext-014.md",
+             "---\nid: CALL-EXT-014\ntitle: 'В'\n---\n# В\n\nвызывается из Функция расчёта срока\n")
+    return docs
+
+
+def test_registry_link_text_is_bare_file_name_target_wins(tmp_path):
+    # текст ссылки — одно имя файла, адрес — путь от корня комплекта: файл реестра берётся
+    # по адресу (прогон /change 2026-12-07: ложное «файл реестра не найден» вынудило агента
+    # снять ссылку в строке реестра)
+    docs = _registry_link_docs(
+        tmp_path, "[call-ext-014.md](srs/contract-call/external/call-ext-014.md)")
+    reg, _debts, _unrec = parse_matrix_full(
+        (docs / "traceability-matrix.md").read_text(encoding="utf-8"))
+    assert reg["CALL-EXT-014"][1] == "srs/contract-call/external/call-ext-014.md"
+    report, ok = check(docs / "traceability-matrix.md", docs)
+    assert ok, report
+    assert not any("файл реестра не найден" in r for r in report)
+
+
+def test_registry_link_forms_and_external_link_not_a_file(tmp_path):
+    from app.scripts.CI.link_debts import _registry_file
+    # якорь адреса отбрасывается; голый путь и ссылка с путём в тексте — как прежде
+    assert _registry_file("[cards-gk.md](srs/control/cards-gk.md#ctl-076)") == "srs/control/cards-gk.md"
+    assert _registry_file("srs/function/fun-001.md") == "srs/function/fun-001.md"
+    assert _registry_file("`srs/function/fun-001.md`") == "srs/function/fun-001.md"
+    assert _registry_file("[srs/data-model/ent-001.md](srs/data-model/ent-001.md)") == "srs/data-model/ent-001.md"
+    assert _registry_file("Поручение") is None
+    assert _registry_file("[fun-001.md](./srs/function/fun-001.md)") == "srs/function/fun-001.md"
+    # адрес выходит из корня — путём от корня быть не может: прежний разбор текста ячейки
+    assert _registry_file("[srs/function/fun-001.md](../srs/function/fun-001.md)") == "srs/function/fun-001.md"
+    # колонка базового контракта стоит правее файла: внешний адрес файлом не становится
+    row = ("| CALL-EXT-011 | Полномочия | [call-ext-011.md](srs/contract-call/external/call-ext-011.md) "
+           "| [EXTINT-ESK-003](https://gitlab.example/docs/-/blob/HEAD/esk/extint-esk-003.md) |")
+    reg, _d, _u = parse_matrix_full("## Реестр\n\n| ID | Название | Файл | Контракт |\n|---|---|---|---|\n" + row + "\n")
+    assert reg["CALL-EXT-011"][1] == "srs/contract-call/external/call-ext-011.md"
+    cell = "[EXTINT-ESK-003](https://gitlab.example/docs/esk/extint-esk-003.md), [call.md](srs/call.md)"
+    assert _registry_file(cell) == "srs/call.md"
+
+
+def test_registry_link_to_missing_file_still_caught(tmp_path):
+    # НЕсрабатывание наоборот: адрес ссылки ведёт в никуда — брак остаётся
+    docs = _registry_link_docs(
+        tmp_path, "[call-ext-014.md](srs/contract-call/external/call-ext-014.md)", make_card=False)
+    report, ok = check(docs / "traceability-matrix.md", docs)
+    assert not ok
+    assert any("файл реестра не найден (srs/contract-call/external/call-ext-014.md)" in r for r in report)

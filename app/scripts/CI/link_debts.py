@@ -655,6 +655,27 @@ def parse_matrix(matrix_text: str):
     return registry, debts
 
 
+# Файл строки реестра: адрес локальной markdown-ссылки важнее её текста. Текст ссылки в
+# реестрах комплектов — часто одно имя файла («[call-ext-014.md](srs/…/call-ext-014.md)»):
+# взятый вместо адреса, он давал ложное «файл реестра не найден» у первого же долга от такой
+# карточки (прогон /change 2026-12-07 — агент подогнал строку реестра под сторож, сняв
+# ссылку). Внешний адрес («https://…/x.md» — колонка базового контракта) файлом не считается;
+# адрес, выходящий из корня («../…»), путём от корня быть не может — по нему файл не берётся,
+# остаётся прежний разбор текста ячейки.
+_REG_LINK_TARGET_RE = re.compile(r"\]\(\s*<?([^)\s<>#]+\.md)(?:#[^)\s<>]*)?>?\s*\)")
+
+
+def _registry_file(cell: str) -> Optional[str]:
+    """Путь `.md` из ячейки реестра: адрес первой локальной ссылки, не выходящий из корня;
+    такой ссылки нет — первый путь `.md` в тексте ячейки (прежнее поведение); пути нет — None."""
+    for m in _REG_LINK_TARGET_RE.finditer(cell):
+        target = re.sub(r"^(?:\./)+", "", m.group(1))
+        if "://" not in target and not target.startswith("../"):
+            return target
+    fm = re.search(r"[\w./-]+\.md\b", cell)
+    return fm.group(0) if fm else None
+
+
 def parse_matrix_full(matrix_text: str):
     """То же плюс третий элемент — строки раздела «Долги по ссылкам», не
     подошедшие ни под один формат долга (без заголовка таблицы и
@@ -747,9 +768,8 @@ def parse_matrix_full(matrix_text: str):
                     r"|nfr(?:-[a-z]{3}(?:-\d{3})?)?)"
                     r"(?:\.\d+)*$",
                     cells[0])):
-            fpath = next((fm.group(0) for c in cells[1:]
-                          for fm in [re.search(r"[\w./-]+\.md\b", c)]
-                          if fm), None)
+            fpath = next((f for c in cells[1:]
+                          for f in [_registry_file(c)] if f), None)
             if fpath:
                 typ = (cells[1]
                        if re.fullmatch(r"[a-z][a-z-]*", cells[1]) else "")
