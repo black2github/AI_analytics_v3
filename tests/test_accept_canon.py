@@ -187,3 +187,32 @@ def test_accept_prints_norm_delta(tmp_path):
     lines = msg.splitlines()
     assert lines[0].startswith("✓ срез канона:") and lines[1].startswith("Дельта норм")
     assert "  _meta/skills/create-artifact.md — разделы: «Дерево метода»" in lines
+
+
+def test_norm_delta_lists_ide_wrappers(tmp_path):
+    # обёртки IDE лежат вне _meta/templates: правка обёртки — повод обновить её в репозитории сервиса,
+    # в перечне дельты она должна остаться; перенос из прежней папки не теряется молча
+    from app.scripts.CI.accept_canon import norm_delta
+    canon = _canon_with_norms(tmp_path)
+    old_dir = canon / "_meta/templates/cursor/skills/change"
+    old_dir.mkdir(parents=True)
+    (old_dir / "SKILL.md").write_text("---\nname: change\n---\n\n1. шаг\n2. шаг\n3. шаг\n", encoding="utf-8")
+    _git(canon, "add", "-A")
+    _git(canon, "commit", "-q", "-m", "обёртка по прежнему пути")
+    old = _git(canon, "rev-parse", "--short", "HEAD")
+    (canon / "_meta/ide-wrappers/skills").mkdir(parents=True)
+    _git(canon, "mv", "_meta/templates/cursor/skills/change", "_meta/ide-wrappers/skills/change")
+    _git(canon, "commit", "-q", "-m", "перенос")
+    moved = _git(canon, "rev-parse", "--short", "HEAD")
+    out = norm_delta(canon, old, moved)
+    assert any(ln.startswith("  _meta/ide-wrappers/skills/change/SKILL.md — ") for ln in out), out
+    w = canon / "_meta/ide-wrappers/skills/change/SKILL.md"
+    w.write_text(w.read_text(encoding="utf-8") + "4. новый шаг\n", encoding="utf-8")
+    (canon / "_meta/ide-wrappers/opencode").mkdir()
+    (canon / "_meta/ide-wrappers/opencode/opencode.json").write_text("{}\n", encoding="utf-8")
+    _git(canon, "add", "-A")
+    _git(canon, "commit", "-q", "-m", "правка обёртки")
+    new = _git(canon, "rev-parse", "--short", "HEAD")
+    out = norm_delta(canon, moved, new)
+    assert "  _meta/ide-wrappers/skills/change/SKILL.md — разделы: «(до первого раздела)»" in out
+    assert "  _meta/ide-wrappers/opencode/opencode.json — новый файл" in out

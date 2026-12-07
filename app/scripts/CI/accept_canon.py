@@ -29,7 +29,8 @@
 #
 # Приём среза = докатка норм (2026-10-22): после строки «✓ срез канона»
 # печатается дельта норм между принятым и новым срезом — файлы шаблонов,
-# скиллов, протокола, комплекта миграции и AGENTS.md с заголовками
+# скиллов, обёрток IDE (`_meta/ide-wrappers`: их правка — повод обновить
+# обёртку в репозитории сервиса), протокола, комплекта миграции и AGENTS.md с заголовками
 # затронутых разделов; прибор (_meta/tools/*.py) — одной строкой числом
 # файлов. В комплект ничего не пишется: это перечень для записи
 # координатора «докатка / не применимо» в журнале (протокол §1).
@@ -65,8 +66,8 @@ def canon_head(canon_root: Path) -> Optional[str]:
 
 
 # что считается нормами для дельты при приёме среза
-NORM_PATHS = ("_meta/templates", "_meta/skills", "_meta/tools/step-protocol.md",
-              "_meta/migration", "AGENTS.md")
+NORM_PATHS = ("_meta/templates", "_meta/skills", "_meta/ide-wrappers",
+              "_meta/tools/step-protocol.md", "_meta/migration", "AGENTS.md")
 _HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", re.M)
 _HEAD_RE = re.compile(r"^(#{2,4}) +(.+?)\s*$")
 
