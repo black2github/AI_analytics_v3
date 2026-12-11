@@ -15,6 +15,7 @@ import re
 try:
     from kitcheck import fs as _fs
     from kitcheck.md import _kit_md
+    from kitcheck.md import in_dot_dir
     from kitcheck.md import in_sources_dir
     from kitcheck.md import code_blocks
     from kitcheck.md import page_ids
@@ -24,6 +25,7 @@ try:
 except ImportError:  # импорт пакетом app.scripts.CI (тесты)
     from .. import fs as _fs  # type: ignore
     from ..md import _kit_md  # type: ignore
+    from ..md import in_dot_dir  # type: ignore
     from ..md import in_sources_dir  # type: ignore
     from ..md import code_blocks  # type: ignore
     from ..md import page_ids  # type: ignore
@@ -119,8 +121,10 @@ def check_structured_examples(docs: Path, idx: Dict[str, Path]
         if not raw.strip():
             ok = False
             rep.append(f"✗ sidecar {rel} пуст — брак переноса: пример источника не перенесён")
+    # каталоги обёрток IDE (.opencode, .cursor, .claude…) — не комплект: в git не добавляются,
+    # правило то же, что у обхода документов (in_dot_dir; постановка прибору 2026-12-11)
     files = sorted(p for p in docs.rglob("*")
-                   if p.is_file() and p.suffix.lower() in _STRUCT_EXT)
+                   if p.is_file() and p.suffix.lower() in _STRUCT_EXT and not in_dot_dir(p, docs))
     if not files:
         return rep, ok
     owners: Dict[Path, List[Path]] = {}

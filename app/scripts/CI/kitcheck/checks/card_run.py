@@ -28,7 +28,8 @@ from .card_form import (
 from .card_source import (
     _fc_source_page_refs_and_columns, _frontmatter_title, check_cell_coverage,
     check_image_trace, check_outside_template_section,
-    check_quoted_literals, check_source_tables, check_title, check_unchecked_tables,
+    check_quoted_literals, check_schema_property_names, check_source_tables, check_title,
+    check_unchecked_tables, schema_property_names,
     source_role_literals, source_tables_summary, thin_call_home, base_contract_ref
 )
 from .card_steps import (
@@ -714,6 +715,33 @@ def _table_literal_extras(fx: "_SourceCtx") -> List[Tuple[Path, Optional[Path]]]
     return out
 
 
+def _json_schema_source(source_path) -> Tuple[Optional[object], List[str]]:
+    """Источник --source — схема JSON владельца (постановка прибору 2026-12-11): файл .json с
+    признаком схемы `is_schema_file` (один дом признака — сторож «Приложенные артефакты»), не
+    OpenAPI/Swagger (параметры запроса у них не в «properties») и хотя бы с одним именем свойства.
+    Схема без имён свойств сверяется как прежде — строка i. Иначе (None, [])."""
+    if source_path is None or Path(source_path).suffix.lower() != ".json":
+        return None, []
+    try:
+        from extint_registry import is_schema_file  # noqa: E402 — признак схемы — один дом
+    except ImportError:  # импорт пакетом app.scripts.CI (тесты)
+        from ...extint_registry import is_schema_file  # type: ignore
+    p = Path(source_path)
+    if not is_schema_file(p):
+        return None, []
+    import json
+    try:
+        obj = json.loads(p.read_bytes().decode("utf-8-sig", errors="replace"))
+    except ValueError:
+        return None, []
+    if "openapi" in obj or "swagger" in obj:
+        return None, []
+    if not schema_property_names(obj):
+        return None, ["i схема JSON владельца: имён свойств в схеме нет — кавычечные литералы "
+                      "сверяются как прежде"]
+    return obj, []
+
+
 def _page_id_of(source_text: str) -> str:
     """page_id страницы выгрузки (confluence_page_id шапки) или пусто."""
     m = re.search(r"^confluence_page_id:\s*['\"]?(\d+)", _fm_head(source_text), re.M)
@@ -1002,11 +1030,18 @@ def _rc_source_comparison(fx: "_SourceCtx") -> Tuple[List[str], bool]:
                 _pids = page_ids(read_frontmatter(main_file) or {})
                 page_art = _page_cards(docs_root, _pids[0] if _pids else "", files,
                                        skip_dir=main_file.parent) or None
-            ql_report, ql_ok = check_quoted_literals(combined, src_text,
-                                                     sibling_text=sib_txt,
-                                                     page_artifacts=page_art,
-                                                     thin_call=thin_call, thin_label=thin_label,
-                                                     call_texts=call_texts)
+            # схема JSON владельца (постановка прибору 2026-12-11): вместо литералов — имена
+            # свойств; --call на них не влияет — дом параметра контракта базовая карточка
+            schema, schema_note = _json_schema_source(fx.source_path)
+            if schema is not None:
+                ql_report, ql_ok = check_schema_property_names(combined, schema)
+            else:
+                ql_report, ql_ok = check_quoted_literals(combined, src_text,
+                                                         sibling_text=sib_txt,
+                                                         page_artifacts=page_art,
+                                                         thin_call=thin_call, thin_label=thin_label,
+                                                         call_texts=call_texts)
+                ql_report = schema_note + ql_report
             # доп. страницы карточки (решение владельца канона 2026-11-01, замер КК: 59 потерь в
             # 3 парах из 60): литералы сверяются как у главной — та же группа, sidecar, соседи,
             # артефакты страницы и освобождения; строки — с page_id и title страницы. Страница

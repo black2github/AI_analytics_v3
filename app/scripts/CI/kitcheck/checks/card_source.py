@@ -917,6 +917,69 @@ def check_quoted_literals(card_text: str,
     return report, True
 
 
+# Схема JSON владельца как источник базовой карточки (постановка прибору 2026-12-11, стенд g5): дом
+# параметра контракта — базовая карточка, поэтому требуется каждое имя свойства схемы — ключ объекта
+# «properties» на любой глубине, включая «$defs». Ключевые слова схемы, имена определений, тексты
+# title/description, значения examples/enum/const/default и ключи patternProperties (шаблоны имён) —
+# не имена обмена и не требуются. Обход по смыслу схемы: внутри «properties» ключи — имена, не
+# ключевые слова, поэтому свойство с именем «properties» или «$defs» читается верно.
+_SCHEMA_MAP_KEYS = ("$defs", "definitions", "patternProperties", "dependentSchemas")
+_SCHEMA_DATA_KEYS = ("examples", "example", "enum", "const", "default")
+
+
+def schema_property_names(schema) -> List[str]:
+    """Имена свойств схемы JSON в порядке обхода, без повторов."""
+    out: List[str] = []
+
+    def walk(node) -> None:
+        if isinstance(node, list):
+            for x in node:
+                walk(x)
+            return
+        if not isinstance(node, dict):
+            return
+        for k, v in node.items():
+            if k == "properties" and isinstance(v, dict):
+                for name, sub in v.items():
+                    if name not in out:
+                        out.append(name)
+                    walk(sub)
+            elif k in _SCHEMA_MAP_KEYS and isinstance(v, dict):
+                for sub in v.values():
+                    walk(sub)
+            elif k in _SCHEMA_DATA_KEYS:
+                continue
+            else:
+                walk(v)
+
+    walk(schema)
+    return out
+
+
+def check_schema_property_names(card_text: str, schema) -> Tuple[List[str], bool]:
+    """Сверка базовой карточки со схемой JSON владельца вместо сверки кавычечных литералов: каждое
+    имя свойства схемы стоит в карточке целым словом — до и после не буква, не цифра, не «_» и не «-»
+    («request» не засчитывается внутри «x-request-id»); точка и «/» — разделители, имя внутри пути
+    («req1/goz_account») находится. Нормализация карточки та же, что у литералов. Не найдено хотя бы
+    одно — ✗ с перечнем."""
+    names = schema_property_names(schema)
+    report = ["i схема JSON владельца: кавычечные литералы не сверяются — сверяются имена свойств "
+              "(ключи «properties» на любой глубине, включая «$defs»); ключевые слова схемы, имена "
+              "определений «$defs», тексты title и description, значения examples, enum, pattern, "
+              "format и ключи patternProperties с карточкой не сверяются"]
+    norm_card = _fold_homoglyphs(_norm_cell(card_text))
+    lost = [n for n in names
+            if not re.search(r"(?<![\w-])" + re.escape(_fold_homoglyphs(_norm_cell(n))) + r"(?![\w-])",
+                             norm_card)]
+    if lost:
+        report.append(f"имена свойств схемы: в карточке отсутствуют {len(lost)} из {len(names)} ✗ "
+                      "(параметр контракта переносится в базовую карточку); имена: "
+                      + "; ".join(repr(n) for n in lost))
+        return report, False
+    report.append(f"имена свойств схемы: все {len(names)} на месте ✓")
+    return report, True
+
+
 # Базовый контракт внешней АС: пример получен от поставщика и свидетельствует о фактическом
 # формате — расхождение примера с контрактом проверяется по контракту
 _EXTINT_EXAMPLE_NOTE = (" — проверьте контракт: пример получен извне и служит "
