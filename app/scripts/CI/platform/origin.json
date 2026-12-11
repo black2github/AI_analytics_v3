@@ -1,0 +1,15 @@
+{
+  "commit": "465cb6a684c04884786f6acbdde6f2fd4d1a3ffa",
+  "commit_date": "2026-12-11T14:34:08Z",
+  "files": {
+    "rules/business_analyst.yaml": "4c558a9cfe5188f22c405a6f73d83ae0fc78956c",
+    "rules/common.yaml": "8054cacb40d508f39d6e15e44f55b4c2a3c4a709",
+    "rules/russian-yo.json": "64da953c8d9d2fb639c9e8cbd5c2e8730241c8bf",
+    "rules/system_analyst.yaml": "f8f725d3dbe98cd6178e6450babc5b8254064bfe",
+    "scripts/russian_yo.py": "af4bd2a9276c1ef68b05c2e105300c744604f514",
+    "scripts/validate_analytics_docs.py": "58253bb6f4db6a5b34a92642ec9d0a5a7c52fb05"
+  },
+  "skill_dir": "skills/system-analyst/artifact-consistency",
+  "skill_version": "0.14.0",
+  "source": "design-knowledge-base"
+}

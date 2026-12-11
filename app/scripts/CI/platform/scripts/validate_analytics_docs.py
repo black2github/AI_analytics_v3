@@ -14,7 +14,10 @@ E_TRACEABILITY_MISSING — в корне комплекта нет матриц�
 без таких каталогов (базовые контракты, код) матрицы не имеет по устройству.
 
 Имя матрицы и каталог-признак бизнес-слоя по умолчанию — раскладка Банка (traceability-matrix.md,
-brd/); проект с иной раскладкой передаёт --layout <docs-kit-layout.yaml>, и значения берутся оттуда.
+brd/); проект с иной раскладкой передаёт --layout <docs-structure.yaml>, и значения берутся оттуда.
+
+Файлы каталогов, которые правят люди, а не агенты аналитики (по умолчанию `bpm/` и `tech_docs/` в
+корне репозитория или в корне комплекта), validator не проверяет: агент не может исправить их ошибки.
 """
 
 from __future__ import annotations
@@ -31,14 +34,17 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Iterable
 
 # Раскладка комплекта: значения по умолчанию совпадают с раскладкой эталона, --layout переопределяет их
-# из docs-kit-layout.yaml проекта (ключи traceability.file и business_layer.marker_dir).
+# из docs-structure.yaml проекта (ключи traceability.file, business_layer.marker_dir и human_dirs).
 MATRIX_FILE = "traceability-matrix.md"
 BUSINESS_MARKER = "brd"
+# Каталоги в корне репозитория или комплекта, файлы которых правят люди: validator их не проверяет.
+HUMAN_DIRS: tuple[str, ...] = ("bpm", "tech_docs")
 
 
 def apply_layout(path: Path | None) -> None:
-    """Переопределить имя матрицы и признак бизнес-слоя из машинной раскладки; нечитаемый файл — умолчания."""
-    global MATRIX_FILE, BUSINESS_MARKER
+    """Переопределить имя матрицы, признак бизнес-слоя и каталоги людей из машинной раскладки; нечитаемый
+    файл — умолчания."""
+    global MATRIX_FILE, BUSINESS_MARKER, HUMAN_DIRS
     if path is None or not path.is_file():
         return
     try:
@@ -57,11 +63,15 @@ def apply_layout(path: Path | None) -> None:
         MATRIX_FILE = matrix
     if isinstance(marker, str) and marker:
         BUSINESS_MARKER = marker.rstrip("/")
+    human = data.get("human_dirs")
+    if isinstance(human, list) and all(isinstance(item, str) and item.strip("/") for item in human):
+        HUMAN_DIRS = tuple(item.strip("/") for item in human)
 
 try:
     import yaml
+    from russian_yo import load_forms, markdown_findings, structured_findings
 except ImportError as exc:  # pragma: no cover — нарушение контракта образа
-    print(f"VALIDATOR_ERROR: PyYAML is unavailable: {exc}", file=sys.stderr)
+    print(f"VALIDATOR_ERROR: validator dependency is unavailable: {exc}", file=sys.stderr)
     raise SystemExit(2)
 
 
@@ -684,6 +694,15 @@ def kit_roots(files: set[str]) -> set[str]:
     return roots
 
 
+def human_owned(path: str, roots: set[str]) -> bool:
+    """Файл лежит в каталоге людей (HUMAN_DIRS) прямо в корне репозитория или в корне комплекта."""
+    parts = path.split("/")
+    for index, segment in enumerate(parts[:-1]):
+        if segment in HUMAN_DIRS and "/".join(parts[:index]) in roots | {""}:
+            return True
+    return False
+
+
 def check_matrix(files: set[str], findings: list[Finding]) -> None:
     """Устройство комплекта: матрица обязательна в корне каждого комплекта, матрица внутри чужого комплекта
     недопустима, корень комплекта не может называться `docs`. Репозиторий без комплектов (базовые контракты,
@@ -713,9 +732,9 @@ def check_matrix(files: set[str], findings: list[Finding]) -> None:
         findings.append(Finding("ERROR", "E_TRACEABILITY_DUPLICATE", path, 1, f"matrix outside kit root ({where})"))
 
 
-def check_duplicate_ids(snapshot: Snapshot, findings: list[Finding]) -> None:
+def check_duplicate_ids(snapshot: Snapshot, files: set[str], findings: list[Finding]) -> None:
     declared: dict[str, list[str]] = {}
-    for path in sorted(snapshot.list_files()):
+    for path in sorted(files):
         if PurePosixPath(path).suffix.lower() != ".md":
             continue
         try:
@@ -755,11 +774,13 @@ def check_document_identity(path: str, metadata: dict[str, Any] | None, findings
         )
 
 
-def validate(snapshot: Snapshot) -> list[Finding]:
+def validate(snapshot: Snapshot, yo_forms: dict[str, str]) -> list[Finding]:
     findings: list[Finding] = []
     files = snapshot.list_files()
+    roots = kit_roots(files)
+    files = {path for path in files if not human_owned(path, roots)}
     check_matrix(files, findings)
-    check_duplicate_ids(snapshot, findings)
+    check_duplicate_ids(snapshot, files, findings)
     for path in sorted(files):
         suffix = PurePosixPath(path).suffix.lower()
         if suffix == ".md":
@@ -768,12 +789,51 @@ def validate(snapshot: Snapshot) -> list[Finding]:
                 metadata = frontmatter(text, path, findings)
                 check_document_identity(path, metadata, findings)
                 check_links(snapshot, path, text, findings)
+                check_russian_yo(path, markdown_findings(text, yo_forms), findings)
         elif suffix in {".yaml", ".yml", ".json", ".xml", ".xsd", ".wsdl"}:
             document = parse_structured(snapshot, path, findings)
             if document is not None:
                 check_api(snapshot, path, document, findings)
+                # Проверка ё читает только описания OpenAPI/AsyncAPI; другие YAML/JSON (примеры
+                # обмена, данные) не разбираются ею вовсе и не могут дать её ошибку.
+                if suffix in {".yaml", ".yml", ".json"} and is_api_specification(document):
+                    text = decode(snapshot, path, findings)
+                    if text is not None:
+                        check_structured_russian_yo(path, suffix, text, yo_forms, findings)
     unique = {finding.key: finding for finding in findings}
     return sorted(unique.values(), key=lambda item: (item.severity, item.path, item.line, item.code, item.detail))
+
+
+def is_api_specification(document: Any) -> bool:
+    return isinstance(document, dict) and any(key in document for key in ("openapi", "asyncapi"))
+
+
+def check_structured_russian_yo(
+    path: str, suffix: str, text: str, yo_forms: dict[str, str], findings: list[Finding]
+) -> None:
+    # Проверка ё читает YAML/JSON разбором YAML. Табуляцию в отступах JSON допускает, а YAML нет;
+    # в правильном JSON она стоит только между значениями, поэтому замена на пробел один к одному
+    # не меняет ни значений, ни номеров строк.
+    if suffix == ".json":
+        text = text.replace("\t", " ")
+    try:
+        matches = list(structured_findings(text, yo_forms))
+    except yaml.YAMLError as exc:
+        line = getattr(getattr(exc, "problem_mark", None), "line", 0) + 1
+        detail = f"файл не разобран для проверки ё: {str(exc).splitlines()[0]}"
+        findings.append(Finding("ERROR", "E_RUSSIAN_YO_UNCHECKED", path, line, detail))
+        return
+    check_russian_yo(path, matches, findings)
+
+
+def check_russian_yo(path: str, matches: Iterable[tuple[int, str, str]], findings: list[Finding]) -> None:
+    # Порядковый номер одинакового дефекта сохраняет кратность при дедупликации/baseline.
+    # Сдвиг строк не создаёт новый дефект, дополнительная копия не скрывается старой.
+    occurrences: dict[tuple[str, str], int] = {}
+    for line, code, detail in matches:
+        key = (code, detail)
+        occurrences[key] = occurrences.get(key, 0) + 1
+        findings.append(Finding("ERROR", code, path, line, f"{detail} (вхождение {occurrences[key]})"))
 
 
 def changed_paths(repo: Path, baseline: str, head: str, include_worktree: bool) -> set[str]:
@@ -802,7 +862,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--include-worktree", action="store_true")
     parser.add_argument("--format", choices=("compact", "json"), default="compact")
     parser.add_argument("--max-findings", type=int, default=30)
-    parser.add_argument("--layout", type=Path, default=None, help="машинная раскладка комплекта (docs-kit-layout.yaml)")
+    parser.add_argument("--layout", type=Path, default=None, help="машинная раскладка комплекта (docs-structure.yaml)")
     return parser.parse_args(argv)
 
 
@@ -821,8 +881,9 @@ def main(argv: list[str] | None = None) -> int:
         baseline_snapshot = GitSnapshot(repo, baseline)
         current_snapshot: Snapshot = WorktreeSnapshot(repo) if args.include_worktree else GitSnapshot(repo, head)
         changed = changed_paths(repo, baseline, head, args.include_worktree)
-        baseline_findings = validate(baseline_snapshot)
-        current_findings = validate(current_snapshot)
+        yo_forms = load_forms(RULES_ROOT / "russian-yo.json")
+        baseline_findings = validate(baseline_snapshot, yo_forms)
+        current_findings = validate(current_snapshot, yo_forms)
         baseline_keys = {finding.key for finding in baseline_findings}
         always_block = {"E_TRACEABILITY_MISSING", "E_TRACEABILITY_DUPLICATE", "E_KIT_DOCS_WRAPPER"}
         new_findings = [

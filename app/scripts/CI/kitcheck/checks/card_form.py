@@ -11,6 +11,10 @@ from .. import fence as _fence
 from ..md import blank_code, code_line_flags, count_cells, html_comments, table_cells
 from ..html import _fm_body, _fm_head, _norm_cell, parse_md_tables
 from .card_common import _norm_ws, blank_table_breaks
+try:  # общий модуль обвязки над копией скрипта платформы (каталог утилит прибора)
+    import platform_yo as _pyo
+except ImportError:  # импорт пакетом app.scripts.CI (тесты)
+    from ... import platform_yo as _pyo  # type: ignore
 
 
 # нотация §2–§3, кандидаты автопроверок §9 — предупреждения, не авто-фикс
@@ -352,7 +356,11 @@ def _fc_html_comments(fx: "_FileCtx") -> Tuple[List[str], bool]:
     # Внутри блока кода коммент — содержимое примера (XML-образец payload
     # источника), не пометка: смотрим только текст вне блоков (границы —
     # правило kitcheck/fence.py; proc-033 КК, 2026-11-02).
-    cmts = html_comments(text)
+    # Пометка точной цитаты платформы `<!-- yo-exact: {"text":…,"reason":…} -->` в одной строке
+    # (docs-notation.md, «Пометка точной цитаты»; решение владельца 12.12.2026) — не служебная
+    # пометка: исключение для проверки буквы «ё». Признак — выражение EXACT ядра копии
+    # (platform/scripts/russian_yo.py), не переписанное; многострочная — брак, как прежде.
+    cmts = [c for c in html_comments(text) if not _pyo.is_yo_exact(c)]
     if cmts:
         ok = False
         report.append(

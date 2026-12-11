@@ -42,6 +42,13 @@
 #      увидеть ВСЕ находки, а не дельту. Любая ошибка `E_*` — NOT READY.
 #      Валидатор не найден или не запустился — NOT READY с объяснением
 #      (ключ --no-validator осознанно отключает эту половину гейта).
+#      Копию обновляет утилита platform_sync.py; скрипт запускается через
+#      обёртку platform_yo.py (каталог скрипта в пути поиска, находки
+#      буквы «ё» скрипта отключены). Проверка «ё» — ключом --yo (решение
+#      владельца 12.12.2026, по умолчанию выключена): полный счёт ядром
+#      платформы из копии, без предела 200; находки — ✗; каталог tasks/
+#      в корне репозитория или комплекта не проверяется (замечание
+#      владельца 12.12); исправление — утилита yo_fix.py.
 #   Режим репозитория документации (2026-10-14): --src — целевой
 #      docs-<service-id>, комплект в корне (docs/ нет, матрица в корне, либо
 #      --docs .). Комплект проверяется на месте: CODEOWNERS и манифест — в
@@ -138,6 +145,9 @@
 #                       умолчания валидатора, совпадающие с раскладкой ЭКО
 #   --no-validator      не запускать валидатор платформы (половина гейта
 #                       отключена осознанно; в отчёте это отмечается)
+#   --yo                включить проверку буквы «ё» ядром платформы (по
+#                       умолчанию выключена — строка i; состояние ключа —
+#                       в шапке отчёта)
 #   --sources <путь>    каталог выгрузки источников для прибора (по
 #                       умолчанию ищется в src: sources/confluence, confluence)
 #   --questions <файл>  журнал открытых вопросов комплекта; без ключа ищется:
@@ -238,6 +248,8 @@ from kitcheck.checks.brd import (  # noqa: E402
 from kitcheck.checks.ids_domain import PLATFORM_TYPES, doc_types, doc_types_lines  # noqa: E402
 from kitcheck.checks.call_ext_base import call_ext_lines, call_ext_without_contract  # noqa: E402
 import source_coverage as cov  # noqa: E402
+import platform_yo as pyo  # noqa: E402
+import platform_sync as psync  # noqa: E402
 from kitcheck.checks._common import domain_context  # noqa: E402
 from kitcheck.fs import find_kit_file  # noqa: E402
 from kitcheck.checks.source_profile import (  # noqa: E402
@@ -247,6 +259,8 @@ from kitcheck.checks.review_guards import (  # noqa: E402
 
 _HERE = Path(__file__).resolve().parent
 _DEFAULT_VALIDATOR = _HERE / "platform" / "scripts" / "validate_analytics_docs.py"
+# обёртка запуска скрипта платформы (каталог скрипта в пути поиска, находки «ё» отключены)
+_VALIDATOR_WRAPPER = _HERE / "platform_yo.py"
 
 # служебные файлы миграции — в docs-репозиторий не переезжают; перечень — kitcheck/md.py
 # (один дом с matrix_sync: их ID в «Реестр ID» не выводятся)
@@ -1349,7 +1363,10 @@ def run_validator(gate: Gate, staged: Path, validator: Path,
         gate.add("✗", "ВАЛИДАТОР", f"не удалось подготовить git-репозиторий для "
                  f"валидатора: {e} — половина гейта не выполнена")
         return None
-    cmd = [sys.executable, "-I", str(validator), "--repo", str(staged), "--role", "SA",
+    # обёртка: каталог скрипта в пути поиска (-I его не добавляет — v0.14.0 импортирует
+    # соседний russian_yo), находки «ё» скрипта отключены — полный счёт делает check_yo
+    cmd = [sys.executable, "-I", str(_VALIDATOR_WRAPPER), str(validator),
+           "--repo", str(staged), "--role", "SA",
            "--base-ref", base, "--head-ref", "HEAD", "--format", "json",
            "--max-findings", "200"]
     if layout is not None:
@@ -1383,6 +1400,60 @@ def run_validator(gate: Gate, staged: Path, validator: Path,
         gate.add("✗", "ВАЛИДАТОР", f"валидатор платформы: ошибок {errors}, показаны "
                  f"первые {len(findings)}")
     return data
+
+
+# --- шаг 3а: буква «ё» ядром платформы (ключ --yo) --------------------------------
+# Решения владельца 12.12.2026: проверка включается ключом --yo, по умолчанию выключена и
+# видна строкой i; считает ядро russian_yo копии со словарём копии (platform_yo.yo_findings —
+# validate() скрипта на том же снимке, полный счёт без предела 200); находки — ✗; каталог
+# tasks/ в корне репозитория или комплекта проверкой «ё» не читается (замечание владельца
+# 12.12; прочие находки скрипта в tasks/ — как были); исправление — yo_fix.py, гейт только
+# читает.
+_YO_OFF = "буква «ё»: проверка выключена — ключ --yo; исправление — yo_fix.py"
+_YO_CHECK = "буква «ё»"
+
+
+def check_yo(gate: Gate, staged: Path, validator: Path, layout: Optional[Path],
+             yo: bool, no_validator: bool, validator_ran: bool) -> Optional[dict]:
+    if not yo:
+        gate.add("i", "ВАЛИДАТОР", _YO_OFF, check=_YO_CHECK)
+        return None
+    if no_validator:
+        gate.add("⚠", "ВАЛИДАТОР", "буква «ё»: проверка запрошена ключом --yo, но не "
+                 "выполнена — валидатор отключён ключом --no-validator", check=_YO_CHECK)
+        return None
+    if not validator_ran or not (staged / ".git").exists():
+        gate.add("⚠", "ВАЛИДАТОР", "буква «ё»: проверка запрошена ключом --yo, но не "
+                 "выполнена — валидатор платформы не запустился", check=_YO_CHECK)
+        return None
+    try:
+        found = pyo.yo_findings(staged, layout, validator.parent.parent)
+    except Exception as e:  # noqa: BLE001
+        gate.add("⚠", "ВАЛИДАТОР", f"буква «ё»: проверка запрошена ключом --yo, но не "
+                 f"выполнена — ядро копии не загрузилось: {e!r}"[:300], check=_YO_CHECK)
+        return None
+    s = pyo.summary(found)
+    a = s["all"]
+    gate.add("i", "ВАЛИДАТОР",
+             f"буква «ё»: находок ядра {a['total']} — пропусков {a[pyo.MISSING]} (вне кавычек "
+             f"{a[pyo.OUTSIDE]}, внутри кавычек {a[pyo.INSIDE]}, позиция не определена "
+             f"{a[pyo.UNKNOWN]}), неверных пометок yo-exact {a[pyo.EXCEPTION]}, файлов не "
+             f"разобрано {a[pyo.UNCHECKED]}; каталог tasks/ не проверяется", check=_YO_CHECK)
+    if a["total"]:
+        first = ", ".join(f"{p} ({n})" for p, n in s["files"][:3])
+        parts = [f"пропусков {a[pyo.MISSING]} (вне кавычек {a[pyo.OUTSIDE]}, внутри кавычек "
+                 f"{a[pyo.INSIDE]}, позиция не определена {a[pyo.UNKNOWN]})"]
+        if a[pyo.EXCEPTION]:
+            parts.append(f"неверных пометок yo-exact {a[pyo.EXCEPTION]}")
+        if a[pyo.UNCHECKED]:
+            parts.append(f"файлов не разобрано для проверки «ё» {a[pyo.UNCHECKED]}: "
+                         + ", ".join(s["unchecked_files"]))
+        gate.add("✗", "ВАЛИДАТОР",
+                 "буква «ё»: " + "; ".join(parts) + f" в {len(s['files'])} файлах; первые: "
+                 f"{first} — перечень и исправление: yo_fix.py", check=_YO_CHECK)
+    else:
+        gate.add("✓", "ВАЛИДАТОР", "буква «ё»: находок нет", check=_YO_CHECK)
+    return s
 
 
 # --- шаг 6: копирование при READY ----------------------------------------------
@@ -1787,7 +1858,8 @@ def run_gate(src_root: Path, docs_name: str = "docs", out: Optional[Path] = None
              own_debts: str = "warn",
              inventory: Optional[Path] = None, raw: Optional[Path] = None,
              bundle: Optional[Path] = None, catalog: Optional[Path] = None,
-             brd_deferred: Optional[str] = None) -> Tuple[List[str], bool, dict]:
+             brd_deferred: Optional[str] = None,
+             yo: bool = False) -> Tuple[List[str], bool, dict]:
     """fmt: "log" — журнал в порядке проверок (по умолчанию для вызова из кода и
     тестов); "table" — markdown-таблица с группировкой и легендой меток.
 
@@ -1911,8 +1983,11 @@ def run_gate(src_root: Path, docs_name: str = "docs", out: Optional[Path] = None
         if no_validator:
             gate.add("⚠", "ВАЛИДАТОР", "валидатор платформы отключён ключом "
                      "--no-validator — структурная половина гейта не выполнена")
+            vdata = None
         else:
-            run_validator(gate, staged, validator or _DEFAULT_VALIDATOR, layout)
+            vdata = run_validator(gate, staged, validator or _DEFAULT_VALIDATOR, layout)
+        check_yo(gate, staged, validator or _DEFAULT_VALIDATOR, layout, yo, no_validator,
+                 vdata is not None)
         ready = gate.blockers == 0
         n_warn = sum(1 for m, _, _, _ in gate.lines if m == "⚠")
         lines = gate.render_table() if fmt == "table" else gate.render()
@@ -1990,7 +2065,8 @@ def run_gate(src_root: Path, docs_name: str = "docs", out: Optional[Path] = None
                                                else None),
                               "src_git": src_git_state(src_root),
                               "validator": validator_origin(validator or _DEFAULT_VALIDATOR,
-                                                            layout, no_validator)}
+                                                            layout, no_validator),
+                              "yo": yo}
     finally:
         if tmp is not None:
             shutil.rmtree(tmp, ignore_errors=True)
@@ -2044,13 +2120,20 @@ def card_referrers(staged: Path) -> Dict[str, List[str]]:
 
 def validator_origin(validator: Path, layout: Optional[Path], disabled: bool) -> str:
     """Происхождение копии валидатора для шапки отчёта (ответ платформы 13.10: отчёту
-    нужны версии инструмента и раскладки). Берётся из README рядом с копией; режим —
-    временный git-репозиторий от пустого коммита, поэтому все находки считаются новыми."""
+    нужны версии инструмента и раскладки). Берётся из origin.json копии (пишет
+    platform_sync.py: коммит базы знаний, дата, версия навыка), без него — из README рядом
+    с копией (прежние копии); режим — временный git-репозиторий от пустого коммита, поэтому
+    все находки считаются новыми."""
     if disabled:
         return "отключён ключом --no-validator"
     readme = validator.parent.parent / "README.md"
     origin = "копия без README о происхождении"
-    if readme.is_file():
+    meta = psync.read_origin(validator.parent.parent)
+    if meta and meta.get("commit"):
+        origin = (f"копия design-knowledge-base `{meta['commit'][:7]}` от "
+                  f"{str(meta.get('commit_date') or '?')[:10]}, artifact-consistency "
+                  f"v{meta.get('skill_version') or '?'}")
+    elif readme.is_file():
         txt = readme.read_text(encoding="utf-8", errors="replace")
         m = re.search(r"снимок[^\n]*?от (\d{4}-\d{2}-\d{2})", txt)
         sha = re.search(r"коммит\s+`([0-9a-f]{7,40})`", txt)
@@ -2133,7 +2216,9 @@ def write_report(path: Path, src_root: Path, table_lines: List[str], data: dict)
             f"Источники: `{data.get('sources') or 'не найдены'}`; опись: "
             f"`{data.get('inventory') or 'не найдена'}`; профиль прибора: "
             f"{'полный' if data.get('strict') else 'командный'}. Валидатор платформы: "
-            f"{data.get('validator') or 'не запускался'}. Инструмент — `transfer_gate.py`; "
+            f"{data.get('validator') or 'не запускался'}. Проверка буквы «ё»: "
+            f"{'включена ключом --yo' if data.get('yo') else 'выключена (ключ --yo)'}. "
+            "Инструмент — `transfer_gate.py`; "
             "таблица — приложение к протоколу самопроверки чек-листа DoR (раздел «Технологическая "
             "совместимость»).", ""]
     if data.get("brd_deferred"):
@@ -2210,6 +2295,9 @@ def main() -> int:
                     help="docs-kit-layout.yaml проекта для валидатора")
     ap.add_argument("--no-validator", action="store_true",
                     help="не запускать валидатор платформы (осознанно)")
+    ap.add_argument("--yo", action="store_true",
+                    help="проверка буквы «ё» ядром платформы (по умолчанию выключена); "
+                         "исправление — yo_fix.py")
     ap.add_argument("--sources", type=Path, default=None,
                     help="каталог выгрузки источников (по умолчанию ищется в src)")
     ap.add_argument("--questions", type=Path, default=None,
@@ -2257,7 +2345,7 @@ def main() -> int:
                                       a.raw.resolve() if a.raw else None,
                                       a.bundle.resolve() if a.bundle else None,
                                       a.catalog.resolve() if a.catalog else None,
-                                      a.brd_deferred)
+                                      a.brd_deferred, a.yo)
     except Exception as e:  # noqa: BLE001
         print(f"✗ гейт не отработал: {e!r}")
         return 2
