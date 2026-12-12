@@ -537,6 +537,8 @@ def _filled_report(repo: Path) -> str:
                      not ln.startswith("| Факт") else ln for ln in facts.splitlines())
     text = head + "## Факты и происхождение" + facts + "\n\n## Открытые вопросы" + rest
     text = text.replace("почему: …", "почему: поля печати не меняются")
+    text = text.replace(dr._REPORT_SEMANTIC_STUB, "Смысловая самопроверка: проверено карточек 4, "
+                        "находок 1, исправлено 1, вопросов 0.")
     text = text.replace("`selfcheck`: …; `link_debts`: …; гейт переноса (режим репозитория документации): "
                         "`READY` / `NOT READY` — отчёт приложен.",
                         "`selfcheck`: новых ✗ нет; `link_debts`: OK; гейт: NOT READY — 3 прежних блокера.")
@@ -561,7 +563,64 @@ def test_check_report_raw_prior_output_noted(tmp_path):
     assert notes[0].startswith(f"фактов без происхождения: {n_facts} из {n_facts} — колонку «Происхождение»")
     assert notes[1].startswith("затронутые карточки без ответа «почему не изменена»: 1 — заглушка")
     assert notes[2].startswith("раздел «Проверки» не заполнен — результаты selfcheck, link_debts и гейта")
-    assert len(notes) == 3 + (1 if data["notes"] else 0)
+    assert notes[3].startswith("итог смысловой самопроверки не заполнен — первая строка раздела")
+    assert len(notes) == 4 + (1 if data["notes"] else 0)
+
+
+
+# 6a'. итог смысловой самопроверки в разделе «Проверки» (12.12.2026) -------------------------
+
+_SEM_NOTE = "итог смысловой самопроверки не заполнен — первая строка раздела «Проверки»"
+
+
+def test_render_checks_section_starts_with_semantic_line(tmp_path):
+    repo = make_delta(make_repo(tmp_path))
+    chk = dr.render(_build(repo)).split("## Проверки", 1)[1].split("## ", 1)[0]
+    paras = [x.strip() for x in chk.split("\n\n") if x.strip()]
+    assert paras[0] == ("Смысловая самопроверка: проверено карточек …, находок …, исправлено …, "
+                        "вопросов ….")
+    assert paras[1].startswith("`selfcheck`: …; `link_debts`: …")
+
+
+def test_check_report_semantic_stub_left_noted_alone(tmp_path):
+    # прочее заполнено, строка самопроверки — заготовка: одно замечание
+    repo = make_delta(make_repo(tmp_path))
+    text = _filled_report(repo).replace(
+        "Смысловая самопроверка: проверено карточек 4, находок 1, исправлено 1, вопросов 0.",
+        dr._REPORT_SEMANTIC_STUB)
+    notes = dr.check_report(text, repo)
+    assert len(notes) == 1 and notes[0].startswith(_SEM_NOTE), notes
+
+
+def test_check_report_semantic_line_missing_noted(tmp_path):
+    repo = make_delta(make_repo(tmp_path))
+    text = _filled_report(repo).replace(
+        "Смысловая самопроверка: проверено карточек 4, находок 1, исправлено 1, вопросов 0.\n\n", "")
+    assert "Смысловая самопроверка" not in text
+    notes = dr.check_report(text, repo)
+    assert len(notes) == 1 and notes[0].startswith(_SEM_NOTE), notes
+
+
+def test_check_report_semantic_line_wrapped_like_template(tmp_path):
+    # НЕсрабатывание: абзац перенесён, как в шаблоне канона, и заполнен
+    repo = make_delta(make_repo(tmp_path))
+    filled = "Смысловая самопроверка: проверено карточек 4, находок 1, исправлено 1, вопросов 0."
+    wrapped = "Смысловая самопроверка: проверено карточек 4, находок 1, исправлено 1,\nвопросов 0."
+    assert dr.check_report(_filled_report(repo).replace(filled, wrapped), repo) == []
+    # перенесённый абзац с «…» во второй строке — замечание
+    half = "Смысловая самопроверка: проверено карточек 4, находок 1, исправлено 1,\nвопросов …."
+    notes = dr.check_report(_filled_report(repo).replace(filled, half), repo)
+    assert len(notes) == 1 and notes[0].startswith(_SEM_NOTE), notes
+
+
+def test_check_report_semantic_line_elsewhere_not_counted(tmp_path):
+    # строка вне раздела «Проверки» (например, в «Изменённых файлах») раздел не заполняет
+    repo = make_delta(make_repo(tmp_path))
+    filled = "Смысловая самопроверка: проверено карточек 4, находок 1, исправлено 1, вопросов 0."
+    text = _filled_report(repo).replace(filled + "\n\n", "")
+    text = text.replace("## Факты и происхождение", filled + "\n\n## Факты и происхождение", 1)
+    notes = dr.check_report(text, repo)
+    assert any(n.startswith(_SEM_NOTE) for n in notes), notes
 
 
 def test_check_report_stale_report_lists_new_files(tmp_path):

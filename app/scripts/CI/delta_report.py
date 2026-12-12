@@ -49,6 +49,10 @@
 #   7. Проверки: блок-заглушка (selfcheck / link_debts / гейт) — результаты
 #      вписывает агент после прогона; прибор лишь проверяет, что постановка
 #      существует и её frontmatter несёт `type: task` и `task: <JIRA-ID>`.
+#      Первая строка раздела — итог смысловой самопроверки автора (шаблон
+#      delta-report.md, скилл review-requirements-consistency, раздел
+#      «Самопроверка автора в режиме изменения»; 12.12.2026): «…»
+#      заполняет агент, сторож --check без неё отчёт не принимает.
 #   8. Сторож отчёта перед сдачей (`--check <файл.md>`, решение владельца
 #      2026-10-27 после прогона TEAMTB-202610272 на слабой модели: отчёт
 #      сдан с пустым «Происхождением», заглушками «почему: …» и шаблонным
@@ -980,7 +984,7 @@ def render(data: dict) -> str:
         L.append(f"- вопрос {x['n']}: {x['question']} — ответ: {x['answer']}")
     for d in q["debts"]:
         L.append(f"- долг: {_debt_line(d)}")
-    L += ["", "## Проверки", "",
+    L += ["", "## Проверки", "", _REPORT_SEMANTIC_STUB, "",
           "`selfcheck`: …; `link_debts`: …; гейт переноса (режим репозитория документации): "
           "`READY` / `NOT READY` — отчёт приложен."]
     if data["notes"]:
@@ -1061,6 +1065,11 @@ _REPORT_TASK_LINE_RE = re.compile(r"^Постановка:\s*`([^`]+)`", re.M)
 # заглушки, которые печатает render(): агент обязан их заменить
 _REPORT_WHY_STUB = "почему: …"
 _REPORT_CHECKS_STUBS = ("`selfcheck`: …", "`READY` / `NOT READY`")
+# строка итога смысловой самопроверки — текст шаблона канона delta-report.md, раздел «Проверки»
+# (12.12.2026); абзац может быть перенесён на несколько строк — читается до пустой строки
+_REPORT_SEMANTIC_PREFIX = "Смысловая самопроверка:"
+_REPORT_SEMANTIC_STUB = ("Смысловая самопроверка: проверено карточек …, находок …, исправлено …, "
+                         "вопросов ….")
 
 
 def _report_sections(text: str) -> Dict[str, str]:
@@ -1102,6 +1111,17 @@ def check_report(report_text: str, repo: Optional[Path] = None, base: Optional[s
     if not chk.strip() or any(s in chk for s in _REPORT_CHECKS_STUBS):
         notes.append("раздел «Проверки» не заполнен — результаты selfcheck, link_debts и гейта "
                      "переноса вписываются после прогона (новых ✗ нет / NOT READY с чем)")
+    # 3а. итог смысловой самопроверки: строки нет или в её абзаце осталось «…»
+    sem = ""
+    for para in re.split(r"\n\s*\n", chk):
+        if para.strip().startswith(_REPORT_SEMANTIC_PREFIX):
+            sem = para
+            break
+    if not sem or "…" in sem:
+        notes.append("итог смысловой самопроверки не заполнен — первая строка раздела «Проверки»: "
+                     "«Смысловая самопроверка: проверено карточек N, находок N, исправлено N, "
+                     "вопросов N.» (скилл review-requirements-consistency, раздел «Самопроверка "
+                     "автора в режиме изменения»)")
     # 4. блок «Замечания прибора» оставлен как есть
     rem = [ln for ln in secs.get("Замечания прибора", "").splitlines() if ln.startswith("- ")]
     if rem:
