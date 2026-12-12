@@ -340,6 +340,22 @@ def check_relative_links(docs: Path) -> Tuple[List[str], bool]:
     """Относительные ссылки документов комплекта ведут на существующие
     файлы или каталоги; якоря и внешние адреса не проверяются; блоки кода
     вырезаются (в них ссылки — иллюстрации)."""
+    broken, total = relative_links_broken(docs)
+    if not broken:
+        return ([f"относительные ссылки: {total} ведут на существующие "
+                 "файлы ✓"] if total else []), True
+    rep = [f"✗ битые относительные ссылки: {len(broken)} из {total} "
+           "(цели нет — читатель и агент теряют переход):"]
+    rep.extend(f"   {rel} → {tgt}" for rel, tgt in broken[:20])
+    if len(broken) > 20:
+        rep.append(f"   … ещё {len(broken) - 20}")
+    return rep, False
+
+
+def relative_links_broken(docs: Path) -> Tuple[List[Tuple[str, str]], int]:
+    """(битые ссылки (файл, цель) полным перечнем, всего ссылок) — данные сторожа
+    check_relative_links; полный перечень читает и гейт переноса при сравнении с базой
+    (отчёт сторожа усечён до 20 строк; 12.12.2026)."""
     broken: List[Tuple[str, str]] = []
     total = 0
     for md in _kit_md(docs):
@@ -364,15 +380,7 @@ def check_relative_links(docs: Path) -> Tuple[List[str], bool]:
                 continue
             if not rp.exists():
                 broken.append((md.relative_to(docs).as_posix(), raw_t))
-    if not broken:
-        return ([f"относительные ссылки: {total} ведут на существующие "
-                 "файлы ✓"] if total else []), True
-    rep = [f"✗ битые относительные ссылки: {len(broken)} из {total} "
-           "(цели нет — читатель и агент теряют переход):"]
-    rep.extend(f"   {rel} → {tgt}" for rel, tgt in broken[:20])
-    if len(broken) > 20:
-        rep.append(f"   … ещё {len(broken) - 20}")
-    return rep, False
+    return broken, total
 
 
 def check_bare_entity_mentions(docs: Path) -> List[str]:

@@ -196,6 +196,19 @@
 #                       по критерию, проверке и результату без отдельно стоящих
 #                       чисел; под итогом — «новых блокеров M: …» и «ушло K».
 #                       Работает в обоих режимах; без ключа — «(новых —)»
+#   --base <ref>        базовый коммит (12.12.2026): гейт сам создаёт временную рабочую копию
+#                       коммита вне репозитория (git worktree), прогоняет на ней гейт ТЕКУЩИМ
+#                       кодом прибора и текущим каноном с теми же ключами, той же выгрузкой,
+#                       описью и журналом вопросов (из коммита берётся только комплект),
+#                       сравнивает строки ✗ и снимает копию — и при ошибке. Под итогом —
+#                       «относительно базы <SHA>: новых блокеров M, прежних K, ушло L» и
+#                       перечень новых; в --report — раздел «Сравнение с базой» с полным
+#                       перечнем. Сводная строка (итог selfcheck, структура матрицы, реестр ID,
+#                       покрытия, вопросы без долга, «ё», битые ссылки) сравнивается по полному
+#                       перечню элементов, строка файла selfcheck — по причинам; не наследуются:
+#                       «проверка не выполнена», состояние запуска, находки в файле, которого в
+#                       базе нет, и в постановке tasks/<ID>.md захода. Вердикт и код выхода не
+#                       меняются; с --baseline вместе не задаётся
 #   --own-debts {warn,block}  долги «нет целевого артефакта» при источнике в выгрузке
 #                       (строка TECH-008 «долги на собственный заход», check_own_debts):
 #                       warn (по умолчанию) — ⚠ в полном режиме, вердикт не меняет;
@@ -226,6 +239,7 @@
 #   python _meta/tools/transfer_gate.py --src C:\doc-as-code\EAS\src-business-cards
 #   python _meta/tools/transfer_gate.py --src <src> --out C:\doc-as-code\EAN\docs-business-cards
 #   python _meta/tools/transfer_gate.py --src <src> --after-step --report gate-z04.md --baseline gate-z03.md
+#   python _meta/tools/transfer_gate.py --src C:\doc-as-code\EAN\docs-business-cards --base origin/master
 #
 # ОГРАНИЧИТЕЛИ. Асимметрия ошибок канона: сомнение трактуется в сторону
 # NOT READY; гейт никогда не копирует при ненулевом числе ✗ или ошибок
@@ -240,6 +254,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -250,6 +265,7 @@ import matrix_sync as ms  # noqa: E402
 from kitcheck.md import (MIGRATION_SERVICE_NAMES, MIGRATION_SERVICE_SUFFIXES,  # noqa: E402
                          BUILD_STUBS, HUMAN_DIRS, in_human_dir)
 from kitcheck.checks.matrix import api_coverage, api_coverage_lines  # noqa: E402
+from kitcheck.checks.links import relative_links_broken  # noqa: E402
 from kitcheck.checks.brd import (  # noqa: E402
     brd_gates_lines, brd_layer, brd_layer_lines, layer_links, layer_links_lines)
 from kitcheck.checks.ids_domain import PLATFORM_TYPES, doc_types, doc_types_lines  # noqa: E402
@@ -443,11 +459,29 @@ class Gate:
     def __init__(self) -> None:
         self.lines: List[Tuple[str, str, str, str]] = []
         self.blockers = 0
+        # для сравнения с базовым коммитом (--base, 12.12.2026); в вывод не попадают.
+        # items: номер строки → (вид, полный перечень элементов) — сводная строка со счётом
+        # и усечённым перечнем сравнивается по элементам; reasons: номер строки → причины
+        # (подстроки selfcheck); fresh: номер строки → класс строки, которая не наследуется
+        self.items: Dict[int, Tuple[str, List[str], bool]] = {}
+        self.reasons: Dict[int, List[str]] = {}
+        self.fresh: Dict[int, str] = {}
 
-    def add(self, mark: str, crit: str, text: str, check: Optional[str] = None) -> None:
+    def add(self, mark: str, crit: str, text: str, check: Optional[str] = None,
+            items: Optional[Tuple[str, List[str]]] = None, fresh: Optional[str] = None,
+            derived: bool = False) -> int:
+        """items — (вид, полный перечень) сводной строки; derived — сводка строк самого
+        гейта (итог selfcheck): её новый элемент уже стоит новой строкой и второй раз не
+        считается; fresh — класс строки, которая не наследуется от базы."""
         if mark == "✗":
             self.blockers += 1
         self.lines.append((mark, crit, check or _DEFAULT_CHECK.get(crit, crit.lower()), text))
+        n = len(self.lines) - 1
+        if items is not None:
+            self.items[n] = (items[0], list(items[1]), derived)
+        if fresh:
+            self.fresh[n] = fresh
+        return n
 
     def render(self) -> List[str]:
         """Журнал: знак [критерий] результат — в порядке проверок."""
@@ -466,7 +500,7 @@ class Gate:
     def downgrade(self, rules: Tuple[Tuple[str, str, str, str], ...], note: str = "") -> None:
         """Понизить строки по закрытому списку (знак, критерий, проверка → новый знак):
         лёгкий режим --after-step (Д-49 п. 1). Строка вне списка не меняется."""
-        out = []
+        out = []  # порядок строк сохраняется: номера в items / reasons / fresh остаются верны
         for m, c, k, t in self.lines:
             for frm, crit, check, to in rules:
                 if m == frm and c == crit and k == check:
@@ -609,6 +643,280 @@ def baseline_delta(gate: "Gate", base: List[Tuple[str, str, str]]
     return new, sum(left.values())
 
 
+# --- сравнение с базовым коммитом (--base, решение владельца 12.12.2026) -------------------
+# Гейт сам прогоняет базовый коммит текущим кодом прибора и текущим каноном (из коммита берётся
+# только комплект; выгрузка, опись, журнал вопросов, каталог сервисов и ключи — текущего прогона)
+# и сравнивает строки ✗ поэлементно. Вердикт и код выхода сравнение не меняет.
+#   - сводная строка со счётом и усечённым перечнем (items) — по полному перечню элементов:
+#     новый элемент — новый блокер, даже если строка была и в базе;
+#   - строка файла selfcheck с причинами (reasons) — по причинам: причина, которой у файла в
+#     базе не было, — новый блокер; рост «… ещё N» усечённого перечня — тоже;
+#   - строки, которые не наследуются (fresh), — новые всегда: проверка не выполнена, состояние
+#     запуска; находки в файле, которого в базе нет, и в постановке tasks/<ID>.md захода;
+#   - прочие строки — по ключу _blocker_key, как --baseline.
+_FRESH_NOT_RUN = "проверка не выполнена"
+_FRESH_STATE = "состояние запуска"
+_MORE_RE = re.compile(r"^…\s*ещё\s+(\d+)")
+
+
+def _unit_of(text: str) -> str:
+    """Единица строки selfcheck: путь файла до «: » (разделитель путей — «/») или вся строка
+    уровня комплекта без отдельно стоящих чисел."""
+    head, sep, _rest = text.partition(": ")
+    if sep and ("/" in head or "\\" in head or head.endswith(".md")):
+        return head.replace("\\", "/").strip()
+    return _blocker_key("", "", text.replace("\\", "/").rstrip(":"))[2]
+
+
+def _broken_links_items(line: str, staged: Path) -> Optional[Tuple[str, List[str]]]:
+    """Полный перечень битых ссылок для строки selfcheck «✗ битые относительные ссылки: …»
+    (отчёт сторожа усечён до 20); для прочих строк — None."""
+    if "битые относительные ссылки" not in line:
+        return None
+    try:
+        broken, _total = relative_links_broken(staged)
+    except Exception:  # noqa: BLE001 — перечень для сравнения; строка гейта уже есть
+        return None
+    return ("битые ссылки", [f"{rel} → {tgt}" for rel, tgt in broken])
+
+
+def _full_lists(fn, *args):
+    """Вызов сверки matrix_sync с перечнями без усечения «…» (для элементов сравнения);
+    строку гейта _sync_parts по-прежнему усекает до трёх."""
+    ms._EMIT_FULL = True
+    try:
+        return fn(*args)
+    finally:
+        ms._EMIT_FULL = False
+
+
+def _sync_elements(lines: List[str]) -> List[str]:
+    """Элементы строк matrix_sync («   вид ×N: a; b») — «вид: a» по одному."""
+    out: List[str] = []
+    for ln in lines:
+        head, sep, items = ln.strip().partition(": ")
+        if not sep or "×" not in head:
+            out.append(_blocker_key("", "", ln)[2])
+            continue
+        kind = head.split("×")[0].strip()
+        out += [f"{kind}: {x.strip()}" for x in items.split("; ")
+                if x.strip() and x.strip() != "…"]
+    return out
+
+
+def _reason_key(r: str) -> str:
+    return _blocker_key("", "", r.replace("\\", "/"))[2]
+
+
+_TABLE_HEAD_RE = re.compile(r"^таблица \d+ \(\d+ строк\):( ролей не распознано — пропущена)?$")
+
+
+def _causes(reasons: List[str]) -> List[str]:
+    """Причины брака из подстрок строки selfcheck: без сопровождающих строк — пройденных (✓),
+    предупреждений, «проверка карточки: …», заголовков таблиц и строк i (замер КК 12.12.2026:
+    у всех 35 блоков ✗ после отбора остаётся хотя бы одна причина; знак ✗ стоит не у каждой —
+    «гомоглифы … ×1» его не несёт)."""
+    return [r for r in reasons
+            if not (r.endswith("✓") or r.startswith(("предупреждение", "проверка карточки:", "i "))
+                    or _TABLE_HEAD_RE.match(r))]
+
+
+def _row_file(text: str, check: str, files: List[str], unique: Dict[str, str]) -> Optional[str]:
+    """Файл из перечня files, который строка называет: путь от корня комплекта (разделитель
+    любой) или имя файла, единственное в комплекте."""
+    hay = (text + " " + check).replace("\\", "/")
+    for f in files:
+        if re.search(r"(?<![\w./-])" + re.escape(f) + r"(?![\w-])", hay):
+            return f
+    for name, f in unique.items():
+        if re.search(r"(?<![\w./-])" + re.escape(name) + r"(?![\w-])", hay):
+            return f
+    return None
+
+
+def base_compare(cur: "Gate", base: "Gate", new_files: List[str],
+                 task_files: List[str], kit_files: List[str]) -> dict:
+    """{"new": [(критерий, проверка, результат, почему новый)], "old": K, "gone": L,
+    "gone_rows": [(критерий, проверка, результат)]} — строки ✗ текущего прогона против базы."""
+    names: Dict[str, List[str]] = {}
+    for f in kit_files:
+        names.setdefault(f.rsplit("/", 1)[-1], []).append(f)
+    watch = sorted(set(new_files) | set(task_files))
+    unique = {n: fs[0] for n, fs in names.items() if len(fs) == 1 and fs[0] in watch}
+    plain: Dict[Tuple[str, str, str], List[int]] = {}
+    grouped: Dict[Tuple[str, str, str], List[int]] = {}
+    for i, (m, c, k, t) in enumerate(base.lines):
+        if m != "✗":
+            continue
+        if i in base.items:
+            grouped.setdefault((c, k, base.items[i][0]), []).append(i)
+        else:
+            plain.setdefault(_blocker_key(c, k, t.replace("\\", "/")), []).append(i)
+    used: set = set()
+    new: List[Tuple[str, str, str, str]] = []
+    derived: List[int] = []
+    old = 0
+    new_units: set = set()
+    for i, (m, c, k, t) in enumerate(cur.lines):
+        if m != "✗":
+            continue
+        txt = " ".join(t.split())
+        why = None
+        if i in cur.fresh:
+            why = f"не наследуется: {cur.fresh[i]}"
+        else:
+            f = _row_file(t, k, watch, unique)
+            if f is not None:
+                why = (f"постановка захода: {f}" if f in task_files
+                       else f"файл создан в заходе: {f}")
+        if why is not None:
+            # строка новая по классу — строку базы того же ключа она всё равно снимает:
+            # иначе «ушло» считало бы строку, которая есть и сейчас
+            gk = (c, k, cur.items[i][0]) if i in cur.items else None
+            for j in (grouped.get(gk, []) if gk else
+                      plain.get(_blocker_key(c, k, t.replace("\\", "/")), [])):
+                if j not in used:
+                    used.add(j)
+                    if gk is None:
+                        break
+        elif i in cur.items:
+            label, elems, is_derived = cur.items[i]
+            if is_derived:
+                derived.append(i)
+                continue
+            got: set = set()
+            for j in grouped.get((c, k, label), []):
+                used.add(j)
+                got |= set(base.items[j][1])
+            fresh = [e for e in dict.fromkeys(elems) if e not in got]
+            if fresh:
+                why = f"новые элементы ({label}) ×{len(fresh)}: " + "; ".join(fresh)
+        elif why is None:
+            key = _blocker_key(c, k, t.replace("\\", "/"))
+            cands = [j for j in plain.get(key, []) if j not in used]
+            if not cands:
+                why = "строки нет в базе"
+            else:
+                j = cands[0]
+                used.add(j)
+                was = [_reason_key(r) for r in _causes(base.reasons.get(j, []))]
+                more_was = max([int(mm.group(1)) for r in base.reasons.get(j, [])
+                                for mm in [_MORE_RE.match(r)] if mm] or [0])
+                added = []
+                for r in _causes(cur.reasons.get(i, [])):
+                    mm = _MORE_RE.match(r)
+                    if mm:
+                        if int(mm.group(1)) > more_was:
+                            added.append(r)
+                    elif _reason_key(r) not in was:
+                        added.append(r)
+                if added:
+                    why = f"новые причины ×{len(added)}: " + "; ".join(added)
+        if why is None:
+            old += 1
+        else:
+            new.append((c, k, txt, why))
+            if c == "ПРИБОР":
+                new_units.add(_unit_of(t))
+    for i in derived:
+        m, c, k, t = cur.lines[i]
+        label, elems, _d = cur.items[i]
+        got = set()
+        for j in grouped.get((c, k, label), []):
+            used.add(j)
+            got |= set(base.items[j][1])
+        rest = [e for e in dict.fromkeys(elems) if e not in got and e not in new_units]
+        if rest:
+            new.append((c, k, " ".join(t.split()),
+                        f"новые элементы ({label}) ×{len(rest)}: " + "; ".join(rest)))
+        else:
+            old += 1
+    gone_rows = [(base.lines[j][1], base.lines[j][2], " ".join(base.lines[j][3].split()))
+                 for js in list(plain.values()) + list(grouped.values()) for j in js
+                 if j not in used]
+    return {"new": new, "old": old, "gone": len(gone_rows), "gone_rows": gone_rows}
+
+
+def _git_text(cwd: Path, *args: str) -> Tuple[int, str]:
+    r = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=300)
+    return r.returncode, (r.stdout if r.returncode == 0 else r.stderr).strip()
+
+
+def _kit_files(docs: Path) -> List[str]:
+    return sorted(p.relative_to(docs).as_posix() for p in docs.rglob("*")
+                  if p.is_file() and not any(part.startswith(".")
+                                             for part in p.relative_to(docs).parts))
+
+
+def run_base(src_root: Path, docs: Path, docs_name: str, ref: str, gate_args: dict) -> dict:
+    """Прогон гейта на базовом коммите ref во временной рабочей копии вне репозитория (git
+    worktree); копия снимается и при ошибке. {"sha", "gate", "new_files", "task_files",
+    "kit_files", "seconds"} либо {"error": текст}."""
+    t0 = time.monotonic()
+    rc, top = _git_text(src_root, "rev-parse", "--show-toplevel")
+    if rc != 0:
+        return {"error": f"--src не в git-репозитории: {top[:200]}"}
+    top_p = Path(top).resolve()
+    rc, sha = _git_text(src_root, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
+    if rc != 0 or not sha:
+        return {"error": f"коммит «{ref}» не найден в {top_p}"}
+    try:
+        prefix = docs.resolve().relative_to(top_p).as_posix()
+        sub = src_root.resolve().relative_to(top_p)
+    except ValueError:
+        return {"error": f"комплект {docs} вне репозитория {top_p}"}
+    prefix = "" if prefix == "." else prefix
+    tmp = Path(tempfile.mkdtemp(prefix="transfer-gate-base-"))
+    wt = tmp / "w"
+    try:
+        rc, err = _git_text(top_p, "worktree", "add", "--detach", "--quiet", str(wt), sha)
+        if rc != 0:
+            return {"error": f"рабочая копия базы не создана: {err[:200]}"}
+        sink: List[Gate] = []
+        run_gate(wt / sub, docs_name, _sink=sink, **gate_args)
+        rc, listing = _git_text(top_p, "ls-tree", "-r", "--name-only", sha, "--",
+                                prefix or ".")
+        cut = len(prefix) + 1 if prefix else 0
+        base_files = {ln[cut:] for ln in listing.splitlines() if ln.strip()} if rc == 0 else set()
+        kit = _kit_files(docs)
+        new_files = [f for f in kit if f not in base_files]
+        rc, diff = _git_text(top_p, "diff", "--name-only", sha, "--",
+                             f"{prefix}/tasks" if prefix else "tasks")
+        task_files = sorted({ln[cut:] for ln in diff.splitlines() if ln.strip()} |
+                            {f for f in new_files if f.startswith("tasks/")})
+        task_files = [f for f in task_files if f.endswith(".md")]
+        return {"sha": sha, "gate": sink[0] if sink else None, "new_files": new_files,
+                "task_files": task_files, "kit_files": kit,
+                "seconds": round(time.monotonic() - t0)}
+    except Exception as e:  # noqa: BLE001
+        return {"error": f"прогон базы упал: {e!r}"[:300]}
+    finally:
+        # копия временная и своя: снимается и при ошибке прогона
+        rc, _err = _git_text(top_p, "worktree", "remove", "--force", str(wt))
+        if rc != 0:
+            shutil.rmtree(wt, ignore_errors=True)
+            _git_text(top_p, "worktree", "prune")
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def base_lines(res: dict, ref: str) -> List[str]:
+    """Строки под итогом: «относительно базы …» и перечень новых (в консоли — первые 20)."""
+    if "error" in res:
+        return [f"✗ --base {ref}: {res['error']} — сравнение с базой не выполнено"]
+    cmp_ = res["cmp"]
+    out = [f"относительно базы {res['sha'][:8]}: новых блокеров {len(cmp_['new'])}, прежних "
+           f"{cmp_['old']}, ушло {cmp_['gone']}"]
+    for c, _k, t, why in cmp_["new"][:20]:
+        out.append(f"   новый: [{c}] {t[:160]} — {why[:200]}")
+    if len(cmp_["new"]) > 20:
+        out.append(f"   … ещё {len(cmp_['new']) - 20} (полный перечень — отчёт --report)")
+    out.append(f"i база {ref} = {res['sha'][:8]}: прогон гейта на рабочей копии коммита "
+               f"{res['seconds']} с, копия снята; файлов, созданных после базы: "
+               f"{len(res['new_files'])}, постановок tasks/ захода: {len(res['task_files'])}")
+    return out
+
+
 # шапки собранного комплекта: условия переноса и «Затронуто» реестра долгов читают их четыре
 # раза — кэш на прогон (очищается в run_gate); на КК ~1500 чтений → ~390
 _FM_CACHE: Dict[Path, dict] = {}
@@ -669,7 +977,8 @@ def stage_nfr(docs: Path, target: Path) -> Optional[Tuple[str, int]]:
 
 def question_candidates(src_root: Path, docs: Path,
                         sources: Optional[Path] = None,
-                        explicit: Optional[Path] = None) -> List[Path]:
+                        explicit: Optional[Path] = None,
+                        only_explicit: bool = False) -> List[Path]:
     """Где гейт ищет журнал open-questions.md, по порядку. Явный путь — первый;
     далее комплект и корень src; рядом с выгрузкой (sources/<service-id>/ —
     родитель каталога confluence/); sources/<имя комплекта>/ — общий
@@ -680,6 +989,8 @@ def question_candidates(src_root: Path, docs: Path,
     cands: List[Path] = []
     if explicit is not None:
         cands.append(explicit)
+    if only_explicit:  # прогон базы (--base): журнал текущего прогона либо никакого
+        return cands
     cands += [docs / "open-questions.md", src_root / "open-questions.md"]
     if sources is not None:
         near = sources.parent if sources.name == "confluence" else sources
@@ -744,7 +1055,8 @@ def _oq_entry_kit(num: str, head: str, body: str, scope, here: Optional[str],
 
 def open_questions(src_root: Path, docs: Path, sources: Optional[Path] = None,
                    explicit: Optional[Path] = None, kit: Optional[str] = None,
-                   kit_info: Optional[dict] = None) -> Tuple[Optional[Path], List[str]]:
+                   kit_info: Optional[dict] = None,
+                   only_explicit: bool = False) -> Tuple[Optional[Path], List[str]]:
     """Файл журнала и список открытых OQ (пусто — открытых нет). kit — комплект прогона
     (путь строки «комплект …»; "" — основной; None — журнал целиком, как прежде): при строках
     «комплект …» в профиле считаются только записи своего комплекта по полю «Комплект».
@@ -753,7 +1065,7 @@ def open_questions(src_root: Path, docs: Path, sources: Optional[Path] = None,
     here = kit or None
     warns: List[str] = []
     other = 0
-    for cand in question_candidates(src_root, docs, sources, explicit):
+    for cand in question_candidates(src_root, docs, sources, explicit, only_explicit):
         if cand.is_file():
             text = cand.read_text(encoding="utf-8", errors="replace")
             opened: List[str] = []
@@ -812,7 +1124,7 @@ def check_matrix_sync(gate: Gate, staged: Path, docs: Path) -> None:
         found = ms.structure_findings(sections)
     except Exception as e:  # noqa: BLE001
         gate.add("✗", "TECH-018", f"сверка матрицы упала: {e!r} — связи не проверены",
-                 check="матрица: структура")
+                 check="матрица: структура", fresh=_FRESH_NOT_RUN)
         return
     block = [t for c, t in found if c == ms.BLOCK]
     if block:
@@ -820,7 +1132,8 @@ def check_matrix_sync(gate: Gate, staged: Path, docs: Path) -> None:
                  + "; ".join(t for _c, t in found)
                  + " — раздел вне шаблона переносится в приложение «## Приложение. …» после "
                    "разделов шаблона; пересборка matrix_sync.py --write до исправления структуры "
-                   "не работает", check="матрица: структура")
+                   "не работает", check="матрица: структура",
+                 items=("структура", [t for _c, t in found]))
     elif found:
         gate.add("⚠", "TECH-018", f"{found[0][1]} — сверка разделов выполнена, --write порядок "
                  "сохраняет; перестановка — вручную", check="матрица: структура")
@@ -835,6 +1148,9 @@ def check_matrix_sync(gate: Gate, staged: Path, docs: Path) -> None:
             rf = ms.registry_findings(reg, kit)
         except Exception as e:  # noqa: BLE001
             rf = [(f"сверка упала: {e!r}", ["—"])]
+            reg_fail = True
+        else:
+            reg_fail = False
         soft_kinds = (ms.REG_MENTION, ms.REG_SERVICE)
         hard = [(k, v) for k, v in rf if k not in soft_kinds]
         miss = ms.missing_template_columns(reg)
@@ -848,7 +1164,9 @@ def check_matrix_sync(gate: Gate, staged: Path, docs: Path) -> None:
         if hard:
             gate.add("✗", "TECH-025", f"«{reg.title}» расходится с документами: {_fmt(hard)} — "
                      f"строки из документов вносит пересборка ({cmd}), снятие ID — ручной строкой "
-                     "реестра (conventions §5)", check="матрица: реестр ID")
+                     "реестра (conventions §5)", check="матрица: реестр ID",
+                     items=("расхождения", [f"{k}: {x}" for k, v in hard for x in (v or ["—"])]),
+                     fresh=_FRESH_NOT_RUN if reg_fail else None)
         mention = [(k, v) for k, v in rf if k in soft_kinds]
         if mention:
             gate.add("⚠", "TECH-025", f"«{reg.title}»: {_fmt(mention)}", check="матрица: реестр ID")
@@ -860,10 +1178,12 @@ def check_matrix_sync(gate: Gate, staged: Path, docs: Path) -> None:
         sec = by_key.get(key)
         if sec is None:
             continue
+        cov_fail = False
         try:
-            lines, _only = ms.check_coverage(sec, kit, types, cols)
+            lines, _only = _full_lists(ms.check_coverage, sec, kit, types, cols)
         except Exception as e:  # noqa: BLE001
             lines = [f"сверка упала: {e!r}"]
+            cov_fail = True
         parts = _sync_parts(lines)
         miss = ms.missing_template_columns(sec)
         if miss:
@@ -871,7 +1191,9 @@ def check_matrix_sync(gate: Gate, staged: Path, docs: Path) -> None:
         if parts:
             gate.add("✗", "TECH-018", f"«{sec.title}» расходится с документами: "
                      + "; ".join(parts) + f" — связь вносится в тело документа, раздел "
-                     f"пересобирается: {cmd}", check="матрица: покрытия")
+                     f"пересобирается: {cmd}", check="матрица: покрытия",
+                     items=(sec.title, _sync_elements(lines) + [f"нет колонки {c}" for c in miss]),
+                     fresh=_FRESH_NOT_RUN if cov_fail else None)
         else:
             gate.add("✓", "TECH-018", f"«{sec.title}» совпадает с документами",
                      check="матрица: покрытия")
@@ -898,7 +1220,9 @@ def check_transfer_conditions(gate: Gate, src_root: Path, docs: Path,
                               staged: Path, docs_repo: bool = False,
                               sources: Optional[Path] = None,
                               questions: Optional[Path] = None,
-                              kit: Optional[str] = None) -> None:
+                              kit: Optional[str] = None,
+                              only_explicit: bool = False) -> Optional[Path]:
+    """Условия переноса; возвращает действовавший журнал вопросов (None — не найден)."""
     matrix = staged / "traceability-matrix.md"
     mtext = matrix.read_text(encoding="utf-8", errors="replace") if matrix.is_file() else ""
     # правило переноса (решение владельца 2026-10-13): открытый вопрос либо
@@ -939,7 +1263,8 @@ def check_transfer_conditions(gate: Gate, src_root: Path, docs: Path,
                  "(см. link_debts); первая: " + unrecognized[0][:100],
                  check="нераспознанные долги")
     kit_info: dict = {}
-    oq_file, opened = open_questions(src_root, docs, sources, questions, kit, kit_info)
+    oq_file, opened = open_questions(src_root, docs, sources, questions, kit, kit_info,
+                                     only_explicit)
     if kit_info:
         # журнал общий для исходного репозитория с несколькими комплектами: считаются записи
         # своего комплекта (поле «Комплект»), чужие — числом, без молчаливого пропуска
@@ -962,11 +1287,11 @@ def check_transfer_conditions(gate: Gate, src_root: Path, docs: Path,
         looked = ", ".join(
             c.relative_to(src_root).as_posix() if c.is_relative_to(src_root)
             else c.as_posix()
-            for c in question_candidates(src_root, docs, sources, questions))
+            for c in question_candidates(src_root, docs, sources, questions, only_explicit))
         gate.add("✗", "TECH-008", "журнал open-questions.md не найден — открытые "
                  f"вопросы не проверены, READY подтвердить нельзя (искали: {looked}); "
                  "укажите --questions <файл> или положите журнал в одно из этих мест",
-                 check="открытые вопросы")
+                 check="открытые вопросы", fresh=_FRESH_NOT_RUN)
     else:
         still_open = [o for o in opened if o.split(" ")[0] not in translated
                       and o.split(" ")[0] not in incomplete]
@@ -977,7 +1302,9 @@ def check_transfer_conditions(gate: Gate, src_root: Path, docs: Path,
                      + "; ".join(f"{q} — нет полей {', '.join(incomplete[q])}" for q in partial[:6])
                      + " — вопрос должен жить в строке целиком: формулировка, причина, "
                        "ответственный, ограничение, закрытие (журнал в docs-репозиторий не переезжает)",
-                     check="открытые вопросы")
+                     check="открытые вопросы",
+                     items=("неполные строки долга", [f"{q}: {', '.join(incomplete[q])}"
+                                                      for q in partial]))
         if still_open:
             gate.add("✗", "TECH-008", f"открытые вопросы без долга в матрице: {len(still_open)} "
                      f"({', '.join(still_open[:8])}{'…' if len(still_open) > 8 else ''}) — "
@@ -985,7 +1312,8 @@ def check_transfer_conditions(gate: Gate, src_root: Path, docs: Path,
                      "матрицы, которая несёт вопрос целиком: формулировку, причину, ответственного, "
                      "ограничение, условие закрытия и источник OQ-NNN (если ответ — отсутствующий "
                      "документ, допустима строка долга по ссылке с упоминанием OQ-NNN)",
-                     check="открытые вопросы")
+                     check="открытые вопросы",
+                     items=("вопросы без долга", [o.split(" ")[0] for o in still_open]))
         elif not partial:
             gate.add("✓", "TECH-008", f"открытых вопросов без долга нет ({oq_file.name})",
                      check="открытые вопросы")
@@ -1152,6 +1480,7 @@ def check_transfer_conditions(gate: Gate, src_root: Path, docs: Path,
                         " — README не объясняет раздел «Долги по ссылкам» "
                         "(подраздел «Условных обозначений», шаблон docs-readme.md)"),
                      check="перенесённые долги")
+    return oq_file
 
 
 # --- слой BRD (постановка 2026-11-19, П6–П8) -------------------------------------
@@ -1167,7 +1496,8 @@ def check_brd(gate: Gate, staged: Path, catalog: Optional[Path],
     try:
         info = brd_layer(staged, catalog)
     except Exception as e:  # noqa: BLE001
-        gate.add("✗", "AN-013", f"проверка слоя BRD упала: {e!r}", check="слой BRD")
+        gate.add("✗", "AN-013", f"проверка слоя BRD упала: {e!r}", check="слой BRD",
+                 fresh=_FRESH_NOT_RUN)
         return {}
     for mark, text in brd_layer_lines(info, deferred):
         gate.add(mark, "AN-013", text, check="слой BRD")
@@ -1178,7 +1508,8 @@ def check_brd(gate: Gate, staged: Path, catalog: Optional[Path],
             gate.add(mark, "AN-013", text, check=chk)
         links = layer_links_lines(layer_links(staged))
     except Exception as e:  # noqa: BLE001
-        gate.add("✗", "AN-013", f"проверка секций BRD упала: {e!r}", check="секции и гейты BRD")
+        gate.add("✗", "AN-013", f"проверка секций BRD упала: {e!r}", check="секции и гейты BRD",
+                 fresh=_FRESH_NOT_RUN)
         return info
     for mark, text in links:
         gate.add(mark, "AN-013", text, check="ссылки между слоями BRD и SRS")
@@ -1319,8 +1650,8 @@ def check_own_debts(gate: Gate, staged: Path, docs: Path, after_step: bool,
 
 # --- шаг 2: прибор миграции -----------------------------------------------------
 
-def kit_inventory(gate: Gate, docs: Path, inventory: Optional[Path] = None
-                  ) -> Tuple[Optional[Path], Optional[Path]]:
+def kit_inventory(gate: Gate, docs: Path, inventory: Optional[Path] = None,
+                  search: bool = True) -> Tuple[Optional[Path], Optional[Path]]:
     """(опись, план миграции) для прибора и строки долгов на собственный заход + строка отчёта
     «опись: …». Явный --inventory сильнее локатора: в репозиторий документации опись не
     переносится (stage_kit копирует только комплект), на переходный период её дают из src;
@@ -1337,7 +1668,7 @@ def kit_inventory(gate: Gate, docs: Path, inventory: Optional[Path] = None
                  f"миграции: {plan.as_posix() if plan else 'рядом с описью не найден'}",
                  check="опись выгрузки")
         return inventory, plan
-    inv = find_kit_file(docs, "inventory.md")
+    inv = find_kit_file(docs, "inventory.md") if search else None
     if inv is None:
         gate.add("i", "ПРИБОР", "опись: не найдена — помилования по описи не действуют (доводы "
                  "прибора по описи, признак А долгов на собственный заход); репозиторий "
@@ -1370,12 +1701,21 @@ def run_selfcheck(gate: Gate, staged: Path, sources: Optional[Path],
         report, ok = sc.run(staged, sources, strict=strict, inventory=inventory,
                             raw=raw, bundle=bundle, kit=kit, catalog=catalog)
     except Exception as e:  # noqa: BLE001
-        gate.add("✗", "ПРИБОР", f"selfcheck упал: {e!r} — комплект не проверен")
+        gate.add("✗", "ПРИБОР", f"selfcheck упал: {e!r} — комплект не проверен",
+                 fresh=_FRESH_NOT_RUN)
         return
     block: Optional[Tuple[str, str, str]] = None  # (знак подстрок, критерий, проверка)
+    # причины строки ✗ (подстроки с отступом) — для сравнения с базой (--base), в вывод
+    # гейта как прежде: строки «…:» переносятся строками i, «брак … (причины ниже)» — нет
+    held: Optional[int] = None
+    units: List[str] = []          # единицы ✗ отчёта selfcheck — элементы строки итога
     for ln in report:
         s = ln.rstrip()
         st = s.strip()
+        if held is not None and st and s.startswith("   "):
+            gate.reasons.setdefault(held, []).append(st)
+        elif st:
+            held = None
         if not st or st.startswith("ИТОГО") or st.startswith("i "):
             block = None
             continue
@@ -1393,7 +1733,9 @@ def run_selfcheck(gate: Gate, staged: Path, sources: Optional[Path],
             crit, ccheck = next(((c, k) for key, c, k in _SELFCHECK_CRITERIA if key in st),
                                 ("ПРИБОР", _DEFAULT_CHECK["ПРИБОР"]))
             if mark == "✗":
-                gate.add(mark, crit, st[1:].strip(), check=ccheck)
+                held = gate.add(mark, crit, st[1:].strip(), check=ccheck,
+                                items=_broken_links_items(st, staged))
+                units.append(_unit_of(st[1:].strip()))
                 if st.endswith(":"):
                     block = ("i", crit, st[1:].strip().rstrip(":"))  # причины — информационно
             elif mark == "⚠" and "условные обозначения README" in st:
@@ -1422,7 +1764,8 @@ def run_selfcheck(gate: Gate, staged: Path, sources: Optional[Path],
     mode = ("полный профиль" if strict else "командный профиль") + (
         f", источники {sources.as_posix()}" if sources else ", БЕЗ источников")
     gate.add("✓" if ok else "✗", "ПРИБОР",
-             f"{total.replace('ИТОГО: ', '')}", check=f"selfcheck ({mode})")
+             f"{total.replace('ИТОГО: ', '')}", check=f"selfcheck ({mode})",
+             items=("единицы в браке", units), derived=True)
 
 
 # --- шаг 3: валидатор платформы -------------------------------------------------
@@ -1436,7 +1779,8 @@ def run_validator(gate: Gate, staged: Path, validator: Path,
                   layout: Optional[Path]) -> Optional[dict]:
     if not validator.is_file():
         gate.add("✗", "ВАЛИДАТОР", f"валидатор платформы не найден: {validator} — "
-                 "половина гейта не выполнена (осознанный пропуск — --no-validator)")
+                 "половина гейта не выполнена (осознанный пропуск — --no-validator)",
+                 fresh=_FRESH_NOT_RUN)
         return None
     # временный git-репозиторий: пустой коммит → комплект, чтобы валидатор
     # показал все находки, а не дельту относительно базы
@@ -1454,7 +1798,7 @@ def run_validator(gate: Gate, staged: Path, validator: Path,
             raise RuntimeError(r.stderr.strip()[:200])
     except Exception as e:  # noqa: BLE001
         gate.add("✗", "ВАЛИДАТОР", f"не удалось подготовить git-репозиторий для "
-                 f"валидатора: {e} — половина гейта не выполнена")
+                 f"валидатора: {e} — половина гейта не выполнена", fresh=_FRESH_NOT_RUN)
         return None
     # обёртка: каталог скрипта в пути поиска (-I его не добавляет — v0.14.0 импортирует
     # соседний russian_yo), находки «ё» скрипта отключены — полный счёт делает check_yo
@@ -1468,16 +1812,18 @@ def run_validator(gate: Gate, staged: Path, validator: Path,
         r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
                            errors="replace", timeout=600)
     except Exception as e:  # noqa: BLE001
-        gate.add("✗", "ВАЛИДАТОР", f"валидатор не запустился: {e!r}")
+        gate.add("✗", "ВАЛИДАТОР", f"валидатор не запустился: {e!r}", fresh=_FRESH_NOT_RUN)
         return None
     if r.returncode == 2 or not r.stdout.strip():
         gate.add("✗", "ВАЛИДАТОР", "валидатор не смог завершить проверку: "
-                 + (r.stderr.strip().splitlines() or ["(без вывода)"])[-1][:200])
+                 + (r.stderr.strip().splitlines() or ["(без вывода)"])[-1][:200],
+                 fresh=_FRESH_NOT_RUN)
         return None
     try:
         data = json.loads(r.stdout)
     except json.JSONDecodeError:
-        gate.add("✗", "ВАЛИДАТОР", "валидатор вернул не JSON: " + r.stdout[:120])
+        gate.add("✗", "ВАЛИДАТОР", "валидатор вернул не JSON: " + r.stdout[:120],
+                 fresh=_FRESH_NOT_RUN)
         return None
     findings = data.get("findings", [])
     for f in findings:
@@ -1546,7 +1892,8 @@ def check_yo(gate: Gate, staged: Path, validator: Path, layout: Optional[Path],
                          + ", ".join(s["unchecked_files"]))
         gate.add("✗", "ВАЛИДАТОР",
                  "буква «ё»: " + "; ".join(parts) + f" в {len(s['files'])} файлах; первые: "
-                 f"{first} — перечень и исправление: yo_fix.py", check=_YO_CHECK)
+                 f"{first} — перечень и исправление: yo_fix.py", check=_YO_CHECK,
+                 items=("файлы", [p for p, _n in s["files"]]))
     else:
         gate.add("✓", "ВАЛИДАТОР", "буква «ё»: находок нет", check=_YO_CHECK)
     return s
@@ -1789,7 +2136,7 @@ def check_target_repo(gate: Gate, out: Optional[Path], in_place: bool = False) -
         gate.add("✗", "TECH-027", "в репозитории назначения есть каталог tasks/ — "
                  "forward-развитие уже начато, повторный перенос поверх запрещён "
                  "(правило: после закрытия миграции правки делаются в docs-репозитории)",
-                 check="репозиторий назначения")
+                 check="репозиторий назначения", fresh=_FRESH_STATE)
     where = "в репозитории документации" if in_place else "в репозитории назначения"
     kit = out
     if in_place:
@@ -1899,7 +2246,8 @@ def check_kit_version(gate: Gate, docs: Path, out: Optional[Path],
     if dirty is None:
         if out is not None:
             gate.add("✗", "TECH-002", "каталог комплекта не под git — версию комплекта нельзя "
-                     "получить повторно; перенос — только из коммита", check="версия комплекта")
+                     "получить повторно; перенос — только из коммита", check="версия комплекта",
+                     fresh=_FRESH_STATE)
         else:
             gate.add("i", "TECH-002", "каталог комплекта не под git — версия не фиксируется",
                      check="версия комплекта")
@@ -1911,7 +2259,7 @@ def check_kit_version(gate: Gate, docs: Path, out: Optional[Path],
         if out is not None:
             gate.add("✗", "TECH-002", f"перенос из рабочего дерева: версию комплекта нельзя получить "
                      f"повторно — незакоммиченных изменений {where} {what}; "
-                     "закоммитить и повторить", check="версия комплекта")
+                     "закоммитить и повторить", check="версия комплекта", fresh=_FRESH_STATE)
         else:
             gate.add("⚠", "TECH-002", f"незакоммиченные изменения {where}: {what} — "
                      "проверено рабочее дерево, не коммит; перенос (--out) — только из коммита",
@@ -1955,7 +2303,9 @@ def run_gate(src_root: Path, docs_name: str = "docs", out: Optional[Path] = None
              inventory: Optional[Path] = None, raw: Optional[Path] = None,
              bundle: Optional[Path] = None, catalog: Optional[Path] = None,
              brd_deferred: Optional[str] = None,
-             yo: bool = False) -> Tuple[List[str], bool, dict]:
+             yo: bool = False, base: Optional[str] = None,
+             _sink: Optional[list] = None,
+             _pinned: Optional[dict] = None) -> Tuple[List[str], bool, dict]:
     """fmt: "log" — журнал в порядке проверок (по умолчанию для вызова из кода и
     тестов); "table" — markdown-таблица с группировкой и легендой меток.
 
@@ -1970,27 +2320,41 @@ def run_gate(src_root: Path, docs_name: str = "docs", out: Optional[Path] = None
     selfcheck не гоняется (вердикт прибора — в сдаче захода), критерии конца миграции
     понижены по закрытому списку _AFTER_STEP_DOWNGRADE, --out отклоняется; вердикт —
     «ФОРМА ПЕРЕНОСИМА / ФОРМА НЕ ПЕРЕНОСИМА», слово READY не печатается. baseline —
-    прошлый отчёт гейта (--report): под итогом новые и ушедшие блокеры (оба режима)."""
+    прошлый отчёт гейта (--report): под итогом новые и ушедшие блокеры (оба режима).
+    base — базовый коммит (--base): гейт сам прогоняет его текущим кодом и сравнивает строки ✗
+    поэлементно (run_base, base_compare); с baseline вместе не задаётся. _sink, _pinned —
+    служебные для прогона базы: собранный Gate и пути выгрузки, описи и журнала текущего
+    прогона (поиск рядом с комплектом базы не ведётся)."""
+    if base is not None and baseline is not None:
+        raise ValueError("--base и --baseline вместе не задаются")
     _FM_CACHE.clear()
     gate = Gate()
+    if _sink is not None:
+        _sink.append(gate)
+
+    def _early() -> Tuple[List[str], bool, dict]:
+        # гейт остановился до проверок: базу не с чем сравнивать, строка ✗ — новая
+        lines = gate.render() + [f"ИТОГ: {_verdict(False, after_step)}"]
+        if base is not None and _sink is None:
+            lines.append(f"относительно базы {base}: база не прогонялась — гейт остановился до "
+                         f"проверок; новых блокеров {gate.blockers}, прежних 0, ушло 0")
+        return lines, False, {"verdict": _verdict(False, after_step), "lines": gate.lines}
     docs, docs_repo = detect_layout(src_root, docs_name)
     if docs is None:
         gate.add("✗", "TECH-026", f"каталог комплекта не найден: {src_root / docs_name} "
                  "(рабочий репозиторий несёт комплект в docs/; у репозитория документации "
                  "матрица трассировки лежит в корне — тогда гейт сам включает режим "
                  "репозитория документации)")
-        lines = gate.render() + [f"ИТОГ: {_verdict(False, after_step)}"]
-        return lines, False, {"verdict": _verdict(False, after_step), "lines": gate.lines}
+        return _early()
     if docs_repo and out is not None:
         gate.add("✗", "TECH-026", "--out не применим в режиме репозитория документации: "
-                 "--src уже является репозиторием назначения")
-        lines = gate.render() + [f"ИТОГ: {_verdict(False, after_step)}"]
-        return lines, False, {"verdict": _verdict(False, after_step), "lines": gate.lines}
+                 "--src уже является репозиторием назначения", fresh=_FRESH_STATE)
+        return _early()
     if after_step and out is not None:
         gate.add("✗", "TECH-026", "--out не применим в режиме --after-step: лёгкий гейт "
-                 "проверяет форму после захода, перенос — только полным гейтом")
-        lines = gate.render() + [f"ИТОГ: {_verdict(False, after_step)}"]
-        return lines, False, {"verdict": _verdict(False, after_step), "lines": gate.lines}
+                 "проверяет форму после захода, перенос — только полным гейтом",
+                 fresh=_FRESH_STATE)
+        return _early()
     tmp = None
     if keep is not None:
         staged = keep
@@ -2013,7 +2377,7 @@ def run_gate(src_root: Path, docs_name: str = "docs", out: Optional[Path] = None
                 gate.add("✗", "TECH-027", f"служебные файлы миграции лежат в репозитории "
                          f"документации: {', '.join(skipped[:6])}{'…' if len(skipped) > 6 else ''} "
                          "— удалить (журналы и черновики остаются в рабочем репозитории)",
-                         check="служебные файлы миграции")
+                         check="служебные файлы миграции", fresh=_FRESH_STATE)
             else:
                 gate.add("✓", "TECH-027", "служебных файлов миграции в репозитории нет",
                          check="служебные файлы миграции")
@@ -2033,7 +2397,7 @@ def run_gate(src_root: Path, docs_name: str = "docs", out: Optional[Path] = None
                     nfr_staged = docs.parent / "nfr"
                     gate.add("i", "TECH-026", f"каталог НФТ: {nfr_st[1]} страниц — в сборке, раздел "
                              "nfr/ целевого корня", check="каталог НФТ")
-        if sources is None:
+        if sources is None and _pinned is None:
             sources = find_sources(src_root)
         # второй комплект исходного репозитория (строка «комплект <путь>» профиля источников):
         # опись, план миграции и журнал вопросов — общие для репозитория, в его корне.
@@ -2063,12 +2427,13 @@ def run_gate(src_root: Path, docs_name: str = "docs", out: Optional[Path] = None
             gate.add("⚠", "ПРИБОР", "каталог выгрузки источников не найден "
                      "(sources/confluence, confluence) — прибор идёт без сверки "
                      "с источником; задайте --sources")
-        kit_files = kit_inventory(gate, docs, inventory)
+        kit_files = kit_inventory(gate, docs, inventory, search=_pinned is None)
         if not after_step:
             run_selfcheck(gate, staged, sources, strict, kit_files[0], raw, bundle, kit,
                           catalog)
-        check_transfer_conditions(gate, src_root, docs, staged, docs_repo,
-                                  sources, questions, kit)
+        oq_used = check_transfer_conditions(gate, src_root, docs, staged, docs_repo,
+                                            sources, questions, kit,
+                                            only_explicit=_pinned is not None)
         # каталог сервисов: явный --catalog сильнее каталога канона рядом с прибором
         brd_info = check_brd(gate, staged, catalog or sc.canon_catalog_path(), brd_deferred)
         if after_step:
@@ -2091,6 +2456,20 @@ def run_gate(src_root: Path, docs_name: str = "docs", out: Optional[Path] = None
             lines.append("")
         delta: Optional[Tuple[List[Tuple[str, str, str]], int]] = None
         base_err = ""
+        base_res: Optional[dict] = None
+        if base is not None and _sink is None:
+            base_res = run_base(src_root, docs, docs_name, base, {
+                "out": None, "keep": None, "validator": validator, "layout": layout,
+                "no_validator": no_validator, "sources": sources, "strict": strict,
+                "fmt": fmt, "questions": questions or oq_used, "after_step": after_step,
+                "own_debts": own_debts, "inventory": inventory or kit_files[0], "raw": raw,
+                "bundle": bundle, "catalog": catalog, "brd_deferred": brd_deferred, "yo": yo,
+                "_pinned": {}})
+            if "error" not in base_res and base_res.get("gate") is not None:
+                base_res["cmp"] = base_compare(gate, base_res["gate"], base_res["new_files"],
+                                               base_res["task_files"], base_res["kit_files"])
+            elif "error" not in base_res:
+                base_res = {"error": "прогон базы не собрал строк гейта"}
         if baseline is not None:
             base = read_baseline(baseline)
             if base is None:
@@ -2099,13 +2478,16 @@ def run_gate(src_root: Path, docs_name: str = "docs", out: Optional[Path] = None
             else:
                 delta = baseline_delta(gate, base)
         new_txt = "—" if delta is None else str(len(delta[0]))
+        if base_res is not None and "cmp" in base_res:
+            new_txt = str(len(base_res["cmp"]["new"]))
         if after_step:
             lines.append(f"ИТОГ: {_verdict(ready, True)}" + ("" if ready else
                          f": блокеров {gate.blockers}") + f" (новых {new_txt}), "
                          f"предупреждений {n_warn}")
         else:
             lines.append(f"ИТОГ: {'READY' if ready else 'NOT READY'} — блокеров {gate.blockers}"
-                         + (f" (новых {new_txt})" if baseline is not None else "")
+                         + (f" (новых {new_txt})" if baseline is not None
+                            or (base_res is not None and "cmp" in base_res) else "")
                          + f", предупреждений {n_warn}")
         if base_err:
             lines.append(base_err)
@@ -2115,6 +2497,8 @@ def run_gate(src_root: Path, docs_name: str = "docs", out: Optional[Path] = None
                          + "; ".join(f"[{c}] {t[:160]}" for c, _, t in new[:20])
                          + ("…" if len(new) > 20 else ""))
             lines.append(f"ушло {gone} (относительно {baseline.name})")
+        if base_res is not None:
+            lines += base_lines(base_res, base)
         if fmt == "table":
             lines.append("")
             lines.append(_LEGEND)
@@ -2146,23 +2530,40 @@ def run_gate(src_root: Path, docs_name: str = "docs", out: Optional[Path] = None
                     "cross": bool(owner), "oq": oq or "—", "kind": kind,
                     "affected": affected,
                     "closure": (issue.get("closure") if issue else None) or _CLOSURE_BY_KIND[kind]})
-        return lines, ready, {"verdict": _verdict(ready, after_step),
-                              "after_step": after_step,
-                              "new_blockers": None if delta is None else len(delta[0]),
-                              "blockers": gate.blockers, "warnings": n_warn,
-                              "lines": gate.as_dicts(),
-                              "src": str(src_root), "sources": str(sources) if sources else None,
-                              "inventory": str(kit_files[0]) if kit_files[0] else None,
-                              "strict": strict, "debts": debts_rows, "own_debts": own,
-                              "docs_repo": docs_repo,
-                              "brd_deferred": (brd_deferred if brd_deferred is not None
-                                               and not (brd_info or {}).get("brd")
-                                               and not (brd_info or {}).get("platform")
-                                               else None),
-                              "src_git": src_git_state(src_root),
-                              "validator": validator_origin(validator or _DEFAULT_VALIDATOR,
-                                                            layout, no_validator),
-                              "yo": yo}
+        data_base = None
+        if base_res is not None:
+            data_base = ({"ref": base, "error": base_res["error"]} if "error" in base_res else
+                         {"ref": base, "sha": base_res["sha"], "seconds": base_res["seconds"],
+                          "new": [{"criterion": c, "check": k, "text": t, "why": w}
+                                  for c, k, t, w in base_res["cmp"]["new"]],
+                          "old": base_res["cmp"]["old"], "gone": base_res["cmp"]["gone"],
+                          "gone_rows": [{"criterion": c, "check": k, "text": t}
+                                        for c, k, t in base_res["cmp"]["gone_rows"]],
+                          "new_files": len(base_res["new_files"]),
+                          "task_files": base_res["task_files"]})
+        n_new = (len(delta[0]) if delta is not None else
+                 len(base_res["cmp"]["new"]) if base_res is not None and "cmp" in base_res
+                 else None)
+        result = {"verdict": _verdict(ready, after_step),
+                  "after_step": after_step,
+                  "new_blockers": n_new,
+                  "blockers": gate.blockers, "warnings": n_warn,
+                  "lines": gate.as_dicts(),
+                  "src": str(src_root), "sources": str(sources) if sources else None,
+                  "inventory": str(kit_files[0]) if kit_files[0] else None,
+                  "strict": strict, "debts": debts_rows, "own_debts": own,
+                  "docs_repo": docs_repo,
+                  "brd_deferred": (brd_deferred if brd_deferred is not None
+                                   and not (brd_info or {}).get("brd")
+                                   and not (brd_info or {}).get("platform")
+                                   else None),
+                  "src_git": src_git_state(src_root),
+                  "validator": validator_origin(validator or _DEFAULT_VALIDATOR,
+                                                layout, no_validator),
+                  "yo": yo}
+        if data_base is not None:
+            result["base"] = data_base
+        return lines, ready, result
     finally:
         if tmp is not None:
             shutil.rmtree(tmp, ignore_errors=True)
@@ -2343,6 +2744,32 @@ def criteria_summary(rows: list) -> List[str]:
     return out
 
 
+def base_report_lines(b: Optional[dict]) -> List[str]:
+    """Раздел отчёта «Сравнение с базой» (--base): итог и полный перечень новых блокеров."""
+    if not b:
+        return []
+    out = ["", "## Сравнение с базой", ""]
+    if "error" in b:
+        return out + [f"База `{b['ref']}`: {b['error']} — сравнение не выполнено."]
+    esc = lambda x: str(x).replace("|", "\\|")  # noqa: E731
+    out += [f"Относительно базы `{b['sha'][:8]}` (`{b['ref']}`): новых блокеров {len(b['new'])}, "
+            f"прежних {b['old']}, ушло {b['gone']}. База прогнана текущим кодом прибора и текущим "
+            "каноном на рабочей копии коммита (из коммита взят только комплект); вердикт и код "
+            "выхода сравнение не меняет. Сводная строка сравнивается по элементам, строка файла — "
+            "по причинам; не наследуются строки «проверка не выполнена», состояние запуска, "
+            "находки в файлах, созданных после базы, и в постановках tasks/ захода "
+            f"(файлов после базы {b['new_files']}; постановки: "
+            f"{', '.join(b['task_files']) or 'нет'}).", ""]
+    if b["new"]:
+        out += ["| Критерий | Проверка | Результат | Почему новый |", "|---|---|---|---|"]
+        out += [f"| {esc(r['criterion'])} | {esc(r['check'])} | {esc(r['text'])} | {esc(r['why'])} |"
+                for r in b["new"]]
+    if b.get("gone_rows"):
+        out += ["", "Ушли (строки ✗ базы, которых нет сейчас):", ""]
+        out += [f"- [{r['criterion']}] {r['text']}" for r in b["gone_rows"]]
+    return out
+
+
 def write_report(path: Path, src_root: Path, table_lines: List[str], data: dict) -> None:
     import datetime as _dt
     git = data.get("src_git") or {}
@@ -2374,6 +2801,7 @@ def write_report(path: Path, src_root: Path, table_lines: List[str], data: dict)
     if data.get("brd_deferred"):
         head += [f"Слой BRD отложен (--brd-deferred): {data['brd_deferred']}.", ""]
     body = list(table_lines)
+    body += base_report_lines(data.get("base"))
     body += [""] + criteria_summary(data.get("lines") or [])
     # реестр долгов (комментарии платформы 13.10: до подключения обязателен реестр долгов с
     # владельцем; долг ограничивает использование карточки FROM-ID до закрытия)
@@ -2467,6 +2895,10 @@ def main() -> int:
                          "миграции понижены, вердикт «ФОРМА ПЕРЕНОСИМА / НЕ ПЕРЕНОСИМА», --out отклоняется")
     ap.add_argument("--baseline", type=Path, default=None,
                     help="прошлый отчёт гейта (--report): под итогом новые и ушедшие блокеры")
+    ap.add_argument("--base", default=None, metavar="REF",
+                    help="базовый коммит: гейт прогоняет его текущим кодом и каноном во временной "
+                         "рабочей копии и печатает новые, прежние и ушедшие блокеры (с --baseline "
+                         "вместе не задаётся)")
     ap.add_argument("--own-debts", choices=("warn", "block"), default="warn",
                     help="долги «нет целевого артефакта» при источнике в выгрузке: warn — ⚠ в полном "
                          "режиме (по умолчанию), block — ✗ в полном режиме для строк без записи "
@@ -2485,6 +2917,10 @@ def main() -> int:
                     help="отсрочка слоя BRD продуктового сервиса: \"<основание>; ответственный: "
                          "<кто>; срок: <ГГГГ-ММ-ДД>\" — вместо ✗ строка ⚠, текст — в шапку отчёта")
     a = ap.parse_args()
+    if a.base is not None and a.baseline is not None:
+        print("✗ --base и --baseline вместе не задаются: --base прогоняет базовый коммит сам, "
+              "--baseline читает готовый отчёт — выберите один")
+        return 2
     fmt = "log" if a.log else "table"
     try:
         lines, ready, data = run_gate(a.src.resolve(), a.docs, a.out, a.keep,
@@ -2497,7 +2933,7 @@ def main() -> int:
                                       a.raw.resolve() if a.raw else None,
                                       a.bundle.resolve() if a.bundle else None,
                                       a.catalog.resolve() if a.catalog else None,
-                                      a.brd_deferred, a.yo)
+                                      a.brd_deferred, a.yo, a.base)
     except Exception as e:  # noqa: BLE001
         print(f"✗ гейт не отработал: {e!r}")
         return 2

@@ -643,7 +643,14 @@ def _file_cell(cell: str) -> str:
     return re.sub(r"^\./", "", v.split("#", 1)[0]).rstrip("/")
 
 
+# перечень без усечения (гейт переноса при сравнении с базой, 12.12.2026: новый элемент за
+# усечением «…» иначе не виден); выставляет и снимает transfer_gate._full_lists
+_EMIT_FULL = False
+
+
 def _emit(lines: List[str], title: str, items: List[str], limit: int = 12) -> None:
+    if _EMIT_FULL:
+        limit = len(items)
     if items:
         lines.append(f"   {title} ×{len(items)}: " + "; ".join(items[:limit])
                      + (" …" if len(items) > limit else ""))
