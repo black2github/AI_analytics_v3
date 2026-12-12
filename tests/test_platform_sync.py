@@ -150,3 +150,119 @@ def test_real_copy_matches_its_origin():
         data = (dest / rel).read_bytes()
         # рабочее дерево с core.autocrlf=true — CRLF при блобе LF
         assert blob in (blob_of(data), blob_of(data.replace(b"\r\n", b"\n"))), rel
+
+
+# --- профили навыков (12.12.2026): artifact-consistency и manual-writing из одного коммита ---
+
+MW = "skills/manual-writing"
+_ALIGN = "print('align')\n"
+
+
+def _kb2(tmp_path: Path, align: str = _ALIGN) -> Path:
+    kb = _kb(tmp_path, {})
+    files = {"SKILL.md": "---\nname: manual-writing\nversion: 1.2.1\n---\n# Скилл\n",
+             "scripts/check_sentences.py": "# не копируется\n"}
+    if align is not None:
+        files["scripts/align_tables.py"] = align
+    for rel, text in files.items():
+        p = kb / MW / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(text.encode("utf-8"))
+    _git(kb, "add", "-A")
+    _git(kb, "commit", "-q", "-m", "mw")
+    return kb
+
+
+def _run2(kb, dest, check=False, ref="HEAD"):
+    out = []
+    return ps.sync_profiles(kb, ref, dest, check, out=out.append), out
+
+
+def _files(dest: Path) -> dict:
+    return {p.relative_to(dest).as_posix(): p.read_bytes() for p in dest.rglob("*") if p.is_file()}
+
+
+def test_profiles_both_copied_from_one_commit(tmp_path):
+    kb = _kb2(tmp_path)
+    dest = tmp_path / "platform"
+    rc, out = _run2(kb, dest)
+    assert rc == 0, out
+    head = _git(kb, "rev-parse", "HEAD").strip()
+    assert (dest / "manual-writing/scripts/align_tables.py").read_bytes() == _ALIGN.encode()
+    assert not (dest / "manual-writing/scripts/check_sentences.py").exists()
+    mw = ps.read_origin(dest / "manual-writing")
+    ac = ps.read_origin(dest)
+    assert mw["commit"] == ac["commit"] == head
+    assert mw["skill_dir"] == MW and mw["skill_version"] == "1.2.1"
+    assert mw["files"] == {"scripts/align_tables.py":
+                           _git(kb, "rev-parse", f"HEAD:{MW}/scripts/align_tables.py").strip()}
+    # origin.json профиля artifact-consistency — прежнего формата, без файлов manual-writing
+    assert ac["skill_dir"] == SK and set(ac["files"]) == {
+        "scripts/validate_analytics_docs.py", "scripts/russian_yo.py", "rules/common.yaml",
+        "rules/system_analyst.yaml", "rules/russian-yo.json"}
+
+
+def test_profiles_same_result_for_artifact_consistency_as_single(tmp_path):
+    # НЕсрабатывание: файлы artifact-consistency побайтно те же, что у прежнего режима
+    kb = _kb2(tmp_path)
+    one, both = tmp_path / "one", tmp_path / "both"
+    assert ps.sync(kb, "HEAD", one, out=lambda s: None) == 0
+    assert _run2(kb, both)[0] == 0
+    got = {k: v for k, v in _files(both).items() if not k.startswith("manual-writing/")}
+    assert got == _files(one)
+
+
+def test_profiles_missing_file_in_one_profile_nothing_written(tmp_path):
+    kb = _kb2(tmp_path, align=None)
+    dest = tmp_path / "platform"
+    rc, out = _run2(kb, dest)
+    assert rc == 2 and "scripts/align_tables.py" in out[0] and "копия не изменена" in out[0], out
+    assert not dest.exists()   # и профиль artifact-consistency не записан
+
+
+def test_profiles_check_each_profile_criteria_line_first(tmp_path):
+    kb = _kb2(tmp_path)
+    dest = tmp_path / "platform"
+    _run2(kb, dest)
+    rc, out = _run2(kb, dest, check=True)
+    assert rc == 0 and out[0].startswith(("✓ редакция критериев", "⚠ редакция критериев")), out
+    assert sum(l.startswith("✓ копия") for l in out) == 2
+    (dest / "manual-writing/scripts/align_tables.py").write_text("правка\n", encoding="utf-8")
+    rc, out = _run2(kb, dest, check=True)
+    assert rc == 1 and any("отличается: scripts/align_tables.py" in l for l in out), out
+    assert any(l.startswith("✓ копия") and "artifact-consistency" in l for l in out)
+    assert _run2(kb, dest)[0] == 0 and _run2(kb, dest, check=True)[0] == 0
+
+
+def test_profiles_repeat_run_writes_nothing(tmp_path):
+    kb = _kb2(tmp_path)
+    dest = tmp_path / "platform"
+    _run2(kb, dest)
+    before = {p: p.stat().st_mtime_ns for p in dest.rglob("*") if p.is_file()}
+    rc, out = _run2(kb, dest)
+    assert rc == 0 and all("ничего не записано" in l for l in out), out
+    assert {p: p.stat().st_mtime_ns for p in dest.rglob("*") if p.is_file()} == before
+
+
+def test_cli_without_skill_dir_syncs_both_with_skill_dir_one(tmp_path):
+    kb = _kb2(tmp_path)
+    one, both = tmp_path / "one", tmp_path / "both"
+    assert ps.main(["--kb", str(kb), "--ref", "HEAD", "--dest", str(both)]) == 0
+    assert (both / "manual-writing/scripts/align_tables.py").is_file()
+    assert ps.main(["--kb", str(kb), "--ref", "HEAD", "--dest", str(one), "--skill-dir", SK]) == 0
+    assert not (one / "manual-writing").exists() and (one / "scripts/russian_yo.py").is_file()
+
+
+def test_real_manual_writing_copy_matches_its_origin():
+    dest = ps.DEFAULT_DEST / "manual-writing"
+    origin = ps.read_origin(dest)
+    assert origin and origin["skill_dir"] == MW
+    assert origin["commit"] == ps.read_origin(ps.DEFAULT_DEST)["commit"]
+
+    def blob_of(data: bytes) -> str:
+        return subprocess.run(["git", "hash-object", "--no-filters", "--stdin"], input=data,
+                              capture_output=True, check=True).stdout.decode().strip()
+
+    for rel, blob in origin["files"].items():
+        data = (dest / rel).read_bytes()
+        assert blob in (blob_of(data), blob_of(data.replace(b"\r\n", b"\n"))), rel

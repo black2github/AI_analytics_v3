@@ -1,0 +1,10 @@
+{
+  "commit": "465cb6a684c04884786f6acbdde6f2fd4d1a3ffa",
+  "commit_date": "2026-12-11T14:34:08Z",
+  "files": {
+    "scripts/align_tables.py": "a352a8b03b9c18a3769a81c4e750ffd8e7ed4268"
+  },
+  "skill_dir": "skills/manual-writing",
+  "skill_version": "1.2.1",
+  "source": "design-knowledge-base"
+}
