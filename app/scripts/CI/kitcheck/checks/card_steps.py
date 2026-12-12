@@ -399,7 +399,8 @@ def _cond_depths(lines: List[str]) -> List[int]:
 def _step_literals_kept(src_body: List[str], card_body: List[str]) -> bool:
     """Литералы шага источника («…», "…", <…>) — внутренним текстом в теле шага
     карточки (карточка вправе писать <Атрибут> источника как «Атрибут»)."""
-    card = re.sub(r"\s+", " ", " ".join(card_body))
+    # буква «ё» не различается (К-02, 12.12): выгрузка пишет «е», комплект по правилу платформы — «ё»
+    card = _fold_yo(re.sub(r"\s+", " ", " ".join(card_body)))
     for m in _STEP_LITERAL_RE.finditer(" ".join(src_body)):
         lit = next(g for g in m.groups() if g)
         # ссылка внутри литерала — её текстом: карточка снимает адреса Confluence
@@ -407,9 +408,13 @@ def _step_literals_kept(src_body: List[str], card_body: List[str]) -> bool:
         lit = re.sub(r"\s+", " ", lit).strip()
         if re.search(r"[a-zA-Z][a-zA-Z0-9]*[ >/=]", lit) and m.group(3):
             continue  # HTML-тег, не атрибут
-        if lit and lit not in card:
+        if lit and _fold_yo(lit) not in card:
             return False
     return True
+
+
+def _fold_yo(s: str) -> str:
+    return s.replace("ё", "е").replace("Ё", "Е")
 
 
 def _max_list_depth(lines: List[str]) -> int:

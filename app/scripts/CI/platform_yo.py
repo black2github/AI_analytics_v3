@@ -26,14 +26,18 @@
 #
 # КАВЫЧКИ (норма 12.12, «Change режим»): пары в одной строке — «…» с вложенностью, „…“, “…”,
 # прямые "…" парами слева направо; одинарные не считаются, кавычки через перенос строки не
-# считаются. В .json, .yaml, .yml прямые кавычки — синтаксис строки, а не цитата: там считаются
-# только «…», „…“, “…”. Находка «внутри», если её слово лежит внутри любой пары. Ядро позиций не даёт:
+# считаются. Кавычки-разделители значения — синтаксис, а не цитата: в .yaml, .yml и во
+# frontmatter .md не считается только внешняя пара скаляра (первая и последняя кавычка, ' или "),
+# прямые " внутри значения — цитата; в .json прямые " — всегда разделители. Экранированные \" в
+# значении — позиция не определена (разбор ненадёжен, не угадываем). Находка «внутри», если её
+# слово лежит внутри любой пары. Ядро позиций не даёт:
 # позицию находит проверка ядром — замена в месте-кандидате принимается, только если
 # scan_line по строке даёт на одну находку меньше. Не нашлась — «позиция не определена»
 # (отдельный счёт, входит в сумму).
 
 import functools
 import importlib.util
+import re
 import runpy
 import sys
 from pathlib import Path
@@ -47,6 +51,11 @@ EXCEPTION = "E_RUSSIAN_YO_EXCEPTION"
 UNCHECKED = "E_RUSSIAN_YO_UNCHECKED"
 # место находки в строке
 OUTSIDE, INSIDE, UNKNOWN = "вне кавычек", "внутри кавычек", "позиция не определена"
+# Поле title шапки карточки .md — дословное наименование страницы-источника (create-artifact.md,
+# «Порядок», шаг 1): буквой «ё» не правится никогда (решение владельца 12.12). Находки в нём —
+# отдельный счёт; в строку ✗ гейта и в код возврата yo_fix не входят. Только title верхнего
+# уровня шапки .md: info.title OpenAPI и вложенный title шапки — обычный текст.
+TITLE = "в названии карточки (title)"
 
 
 # --- режим 1: обёртка запуска --------------------------------------------------------
@@ -130,6 +139,9 @@ class YoFinding(NamedTuple):
     detail: str   # как у платформы: «счет → счёт (вхождение 1)»
     word: str     # слово без «ё» в нижнем регистре ('' — не пропуск «ё»)
     place: str    # OUTSIDE / INSIDE / UNKNOWN (для неразобранного файла — UNKNOWN)
+    fix: Optional[Tuple[int, int, str]] = None  # место замены в строке: (начало, конец, замена)
+    quoted: str = ""  # для INSIDE — фрагмент в самых внутренних кавычках целиком, с кавычками
+    field: str = ""   # «title» — находка в значении title верхнего уровня шапки .md, иначе ''
 
 
 TASKS_DIR = "tasks"
@@ -214,32 +226,114 @@ def fix_candidates(core, forms: Dict[str, str], line: str, word: str) -> List[Tu
     return out
 
 
-def _place(pos: int, spans: List[Tuple[int, int]]) -> str:
-    return INSIDE if any(a < pos < b for a, b in spans) else OUTSIDE
+def _place(pos: int, spans: List[Tuple[int, int]]) -> Tuple[str, Optional[Tuple[int, int]]]:
+    inner = [(a, b) for a, b in spans if a < pos < b]
+    if not inner:
+        return OUTSIDE, None
+    return INSIDE, min(inner, key=lambda s: s[1] - s[0])
+
+
+_YAML_KEY_RE = re.compile(r"^(\s*(?:-\s+)?)([^\s#'\"][^:#]*?):(?:\s+|$)")
+
+def title_lines(lines: List[str], fm_end: int) -> set:
+    """Строки файла (с 1), на которых лежит значение title верхнего уровня шапки .md, —
+    разбором шапки (yaml.compose), в том числе многострочный скаляр. Шапка не разбирается —
+    пустое множество (её брак показывает скрипт платформы)."""
+    if fm_end < 2:
+        return set()
+    try:
+        import yaml
+        root = yaml.compose("\n".join(lines[1:fm_end - 1]))
+    except Exception:  # noqa: BLE001
+        return set()
+    out: set = set()
+    if root is None or not hasattr(root, "value") or not isinstance(root.value, list):
+        return out
+    for item in root.value:
+        if not (isinstance(item, tuple) and getattr(item[0], "value", None) == "title"):
+            continue
+        val = item[1]
+        first, last = val.start_mark.line, val.end_mark.line
+        if last > first and val.end_mark.column == 0:
+            last -= 1
+        out.update(range(first + 2, last + 3))  # строка 1 файла — «---»
+    return out
+
+
+def _yaml_spans(line: str) -> Tuple[List[Tuple[int, int]], bool]:
+    """Пары кавычек строки YAML: внешняя пара скаляра (разделители) не считается, прямые "
+    внутри значения — цитата. (пары, разбор ненадёжен — экранированные \\" в значении)."""
+    m = _YAML_KEY_RE.match(line)
+    vs = m.end() if m else len(line) - len(line.lstrip(" -"))
+    masked = list(line)
+    unreliable = False
+    if vs < len(line) and line[vs] in "'\"":
+        q = line[vs]
+        masked[vs] = " "
+        i = vs + 1
+        while i < len(line):
+            if q == "'" and line[i] == "'" and line[i + 1:i + 2] == "'":
+                i += 2
+                continue
+            if q == '"' and line[i] == "\\":
+                if line[i + 1:i + 2] == '"':
+                    unreliable = True
+                i += 2
+                continue
+            if line[i] == q:
+                masked[i] = " "
+                break
+            i += 1
+    return quote_spans("".join(masked), True), unreliable
+
+
+def _line_spans(line: str, kind: str) -> Tuple[List[Tuple[int, int]], bool]:
+    if kind == "yaml":
+        return _yaml_spans(line)
+    if kind == "json":
+        return quote_spans(line, False), '\\"' in line
+    return quote_spans(line, True), False
+
+
+def _frontmatter_end(lines: List[str]) -> int:
+    """Номер строки (с 1) закрывающей «---» frontmatter; 0 — frontmatter нет."""
+    if lines and lines[0].strip() == "---":
+        for i in range(1, len(lines)):
+            if lines[i].strip() == "---":
+                return i + 1
+    return 0
 
 
 def classify(core, forms: Dict[str, str], text: str,
-             found: List[Tuple[int, str, str]], path: str = ""
-             ) -> List[Tuple[int, str, str, str, str]]:
-    """(строка, код, деталь, слово, место) для находок одного файла."""
-    straight = not path.lower().endswith(_STRUCTURED_SUFFIXES)
+             found: List[Tuple[int, str, str]], path: str = "") -> List[tuple]:
+    """(строка, код, деталь, слово, место, замена, фрагмент в кавычках) для находок файла."""
+    low = path.lower()
+    structured = low.endswith(_STRUCTURED_SUFFIXES)
     lines = text.splitlines()
+    fm_end = 0 if structured else _frontmatter_end(lines)
+    titles = title_lines(lines, fm_end) if low.endswith(".md") else set()
     by_line: Dict[Tuple[int, str], List[int]] = {}
-    out: List[List[str]] = []
+    out: List[list] = []
     for idx, (ln, code, detail) in enumerate(found):
         word = detail.split(" → ", 1)[0].strip() if code == MISSING else ""
-        out.append([ln, code, detail, word, UNKNOWN])
+        out.append([ln, code, detail, word, UNKNOWN, None, "", "title" if ln in titles else ""])
         if word:
             by_line.setdefault((ln, word), []).append(idx)
     for (ln, word), idxs in by_line.items():
         if not 1 <= ln <= len(lines):
             continue
         line = lines[ln - 1]
-        spans = quote_spans(line, straight)
+        kind = ("json" if low.endswith(".json") else "yaml" if structured or ln <= fm_end
+                else "body")
+        spans, unreliable = _line_spans(line, kind)
+        if unreliable:
+            continue  # экранированные кавычки в значении — позиция не определена
         cands = fix_candidates(core, forms, line, word)
-        for idx, (start, _end, _rep) in zip(idxs, cands):
-            out[idx][4] = _place(start, spans)
-    return [tuple(r) for r in out]  # type: ignore[misc]
+        for idx, cand in zip(idxs, cands):
+            place, span = _place(cand[0], spans)
+            out[idx][4], out[idx][5] = place, cand
+            out[idx][6] = line[span[0]:span[1] + 1] if span else ""
+    return [tuple(r) for r in out]
 
 
 def yo_findings(snapshot_root: Path, layout: Optional[Path] = None,
@@ -266,8 +360,7 @@ def yo_findings(snapshot_root: Path, layout: Optional[Path] = None,
         except (OSError, UnicodeDecodeError):
             text = ""
         rows = classify(pl.core, pl.forms, text, [(f.line, f.code, f.detail) for f in fs], path)
-        out.extend(YoFinding(path, ln, code, det, word, place)
-                   for ln, code, det, word, place in rows)
+        out.extend(YoFinding(path, *row) for row in rows)
     return out
 
 
@@ -280,13 +373,21 @@ def summary(found: List[YoFinding]) -> dict:
                 UNCHECKED: sum(f.code == UNCHECKED for f in items),
                 OUTSIDE: sum(f.code == MISSING and f.place == OUTSIDE for f in items),
                 INSIDE: sum(f.code == MISSING and f.place == INSIDE for f in items),
-                UNKNOWN: sum(f.code == MISSING and f.place == UNKNOWN for f in items)}
+                UNKNOWN: sum(f.code == MISSING and f.place == UNKNOWN for f in items),
+                TITLE: sum(f.code == MISSING and f.field == "title" for f in items)}
+    rest = [f for f in found if not is_title(f)]
     files: Dict[str, int] = {}
-    for f in found:
+    for f in rest:
         files[f.path] = files.get(f.path, 0) + 1
-    return {"all": count(found),
+    return {"all": count(found), "rest": count(rest),
             "files": sorted(files.items(), key=lambda kv: (-kv[1], kv[0])),
-            "unchecked_files": sorted({f.path for f in found if f.code == UNCHECKED})}
+            "title_files": len({f.path for f in found if is_title(f)}),
+            "unchecked_files": sorted({f.path for f in rest if f.code == UNCHECKED})}
+
+
+def is_title(f: YoFinding) -> bool:
+    """Пропуск «ё» в title шапки карточки — не правится, в ✗ и в код возврата не входит."""
+    return f.code == MISSING and f.field == "title"
 
 
 def iter_place_lines(found: List[YoFinding]) -> Iterator[str]:

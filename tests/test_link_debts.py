@@ -130,6 +130,17 @@ def test_unfulfillable_debt_caught(tmp_path):
     assert not ok and any("НЕИСПОЛНИМ" in r for r in report)
 
 
+def test_debt_name_yo_insensitive(tmp_path):
+    # К-02 (12.12): «е»/«ё» в имени не различаются — ядро платформы правит строку долга и
+    # упоминание в ожидателе независимо; другое слово по-прежнему НЕИСПОЛНИМ
+    docs = setup_docs(tmp_path, "шаг процесса Процесс обработки сообщёния о блокировке")
+    report, ok = check(docs / "traceability-matrix.md", docs)
+    assert ok, report
+    docs = setup_docs(tmp_path / "b", "шаг процесса Процесс обработки извещения о блокировке")
+    report, ok = check(docs / "traceability-matrix.md", docs)
+    assert not ok and any("НЕИСПОЛНИМ" in r for r in report)
+
+
 def test_registry_variant_columns_parsed(tmp_path):
     # реальные реестры матрицы разноколонны и пишут файл ссылкой:
     # «| ID | Название | Файл-ссылка |», «| ID | page_id | Файл |» —

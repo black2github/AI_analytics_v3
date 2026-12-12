@@ -438,7 +438,7 @@ _AWAIT_MIN_NAME = 6
 
 
 def _await_norm(s: str) -> str:
-    return re.sub(r"\s+", " ", s).strip().lower()
+    return re.sub(r"\s+", " ", s).strip().lower().replace("ё", "е")
 
 
 def _await_row_names(cells: List[str]) -> List[str]:
@@ -574,9 +574,13 @@ _TITLE_RE = re.compile(r"^title:\s*(.+?)\s*$")
 _TYPE_RE = re.compile(r"^type:\s*['\"]?([a-z][a-z-]*)['\"]?\s*$")
 
 
+# Буква «ё» в сверке имён не различается (К-02, 12.12): ядро платформы правит «е» → «ё» по
+# месту, и упоминание в карточке-ожидателе и имя в строке долга могут разойтись одной буквой —
+# строки с отступом ядро считает кодом и не правит, «ёлочки» правятся только с --quoted, title
+# шапки не правится никогда. Имя то же — расхождение написания не нарушает дословность.
 def _norm(s: str) -> str:
     s = re.sub(r"[«»\"'`]", "", s)
-    return re.sub(r"\s+", " ", s).strip().lower()
+    return re.sub(r"\s+", " ", s).strip().lower().replace("ё", "е")
 
 
 def _expand_from(cell: str) -> List[str]:
@@ -1196,7 +1200,8 @@ def _external_config_row(models: List[Path], label: str, key: str,
         for _title, section in _config_sections(text, "справочники и сущности платформы"):
             for headers, cells in _config_rows(section):
                 idx = {h: i for i, h in enumerate(headers)}
-                positions = [idx.get(h) for h in ("id", "справочник", "где ведётся", "использование в сервисе")]
+                positions = [idx.get(_norm(h)) for h in ("id", "справочник", "где ведётся",
+                                                         "использование в сервисе")]
                 if None in positions or max(positions) >= len(cells):
                     continue
                 ident, name, maintained, use = (cells[i] for i in positions)
