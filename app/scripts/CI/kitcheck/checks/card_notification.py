@@ -4,7 +4,9 @@
 Перенесено из `normalize_tables.py` дословно (Д-50, 2026-10-30); `normalize_tables`
 сохраняет прежние имена (переходный реэкспорт на один релиз)."""
 import re
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
+
+from ..md import code_line_flags
 
 
 # Нотификации (тип notification): внутренняя согласованность карточки.
@@ -25,6 +27,71 @@ _NTF_KEY_PREFIX_RE = re.compile(r"^Канал и получатели:\s*")
 
 def _ntf_key(s: str) -> str:
     return re.sub(r"\s+", " ", s).strip()
+
+
+# Событие в форме платформы AI Factory (шаблон notification.md, «Новое событие»; решение владельца
+# канона 12.12.2026): канал события — жирный абзац «**<Канал>, <Получатели>.**» внутри карточки
+# события; под ним блоки «Тема:», «Текст:» (цитатой), «Подстановки:», «Пример:». Каналом считается
+# только строка, которая стоит отдельным абзацем (пустые строки вокруг) и целиком — жирное
+# выделение с точкой внутри; подписи блоков, «**Место возникновения:** …», жирное внутри цитаты
+# текста — не каналы. Обе формы (заголовок «#### Канал и получатели: …» и жирный абзац) в одном
+# документе допустимы.
+_NTF_EVENT_CARD_RE = re.compile(r"^###\s+(NTF-\d+\.E\d+)\.")
+_NTF_BOLD_CHANNEL_RE = re.compile(r"^\*\*([^*\n]+?)\.\*\*\s*$")
+_NTF_BLOCK_LABEL_RE = re.compile(r"^(?:\*\*)?(Тема|Текст|Подстановки|Пример):(?:\*\*)?\s*$")
+_NTF_SUBST_RE = re.compile(r"<([^<>\n]+)>")
+_NTF_SUBST_ITEM_RE = re.compile(r"^\s*[-*+]\s+`?<([^<>`\n]+)>`?\s*=")
+
+
+class _PlatformChannel:
+    def __init__(self, event: str, key: str) -> None:
+        self.event, self.key = event, key
+        self.used: List[str] = []      # подстановки из цитат «Тема» и «Текст»
+        self.decoded: List[str] = []   # подстановки из блока «Подстановки»
+
+
+def _platform_channels(evt_lines: List[str]) -> List[_PlatformChannel]:
+    """Каналы событий в форме платформы раздела «Сообщения нотификации» с подстановками."""
+    code = code_line_flags(evt_lines)
+    out: List[_PlatformChannel] = []
+    event: Optional[str] = None
+    cur: Optional[_PlatformChannel] = None
+    label = ""
+    n = len(evt_lines)
+    for i, ln in enumerate(evt_lines):
+        if code[i]:
+            continue
+        st = ln.strip()
+        if ln.startswith("#"):
+            if ln.startswith("### "):      # карточка события (или иной подраздел — не событие)
+                m = _NTF_EVENT_CARD_RE.match(ln)
+                event = m.group(1) if m else None
+            cur, label = None, ""          # «#### Канал и получатели: …» — форма канона
+            continue
+        if event is None:
+            continue
+        m = _NTF_BOLD_CHANNEL_RE.match(st)
+        if (m and not ln.startswith((" ", "\t"))
+                and (i == 0 or not evt_lines[i - 1].strip())
+                and (i + 1 >= n or not evt_lines[i + 1].strip())):
+            cur = _PlatformChannel(event, _ntf_key(m.group(1)))
+            out.append(cur)
+            label = ""
+            continue
+        if cur is None:
+            continue
+        lm = _NTF_BLOCK_LABEL_RE.match(st)
+        if lm:
+            label = lm.group(1)
+            continue
+        if label in ("Тема", "Текст") and st.startswith(">"):
+            cur.used.extend(_ntf_key(x) for x in _NTF_SUBST_RE.findall(st)
+                            if x.strip().lower() != "br")
+        elif label == "Подстановки":
+            sm = _NTF_SUBST_ITEM_RE.match(ln)
+            if sm:
+                cur.decoded.append(_ntf_key(sm.group(1)))
+    return out
 
 
 def check_notification_structure(card_text: str) -> Tuple[List[str], bool]:
@@ -61,6 +128,8 @@ def check_notification_structure(card_text: str) -> Tuple[List[str], bool]:
 
     chan_keys = set(_keys(chan_lines, "### "))
     evt_keys = _keys(evt_lines, "#### ")
+    platform = _platform_channels(evt_lines)
+    evt_keys += [c.key for c in platform]
     if unprefixed:
         report.append("нотификации: заголовок-ключ без префикса "
                       "«Канал и получатели: »: "
@@ -115,6 +184,18 @@ def check_notification_structure(card_text: str) -> Tuple[List[str], bool]:
                       f"нотификации» ({len(flat)} строк) ✗ — тексты "
                       "разворачиваются построчно (правило шаблона)")
         ok = False
+    # подстановки события в форме платформы: каждая из цитат «Тема» и «Текст» расшифрована в
+    # блоке «Подстановки» того же канала, и наоборот (предупреждение; 12.12.2026)
+    for c in platform:
+        used, dec = set(c.used), set(c.decoded)
+        if used - dec:
+            report.append(f"предупреждение: нотификации: {c.event}, канал «{c.key}» — подстановки "
+                          "«Тема»/«Текст» без расшифровки в «Подстановки:»: "
+                          + ", ".join(f"<{x}>" for x in sorted(used - dec)[:5]))
+        if dec - used:
+            report.append(f"предупреждение: нотификации: {c.event}, канал «{c.key}» — в "
+                          "«Подстановки:» расшифровка подстановки, которой нет в «Тема»/«Текст»: "
+                          + ", ".join(f"<{x}>" for x in sorted(dec - used)[:5]))
     if ok:
         report.append(f"нотификации: ключи каналов ({len(chan_keys)}), "
                       f"шаблоны, порядок событий ({len(e_nums)}) "

@@ -697,6 +697,23 @@ def _fc_figma_mockups(fx: "_FileCtx") -> Tuple[List[str], bool]:
 # glossary и rbac: выноску предписывает шаблон типа (glossary — «Полный справочник … — в …»,
 # решение владельца канона 2026-10-30; rbac — «Как читать таблицы», К-03 12.12)
 _GLOSSARY_TYPE_RE = re.compile(r"^type:\s*['\"]?(?:glossary|rbac)['\"]?\s*$", re.M)
+# notification: тема и текст события в форме платформы AI Factory пишутся цитатой (шаблон
+# notification.md, «Новое событие»; решение владельца канона 12.12.2026) — цитата допустима только
+# в разделах «Сообщения нотификации» и «Общие шаблоны сообщений»; в остальных разделах документа и
+# в других типах — брак, как прежде
+_NTF_TYPE_RE = re.compile(r"^type:\s*['\"]?notification['\"]?\s*$", re.M)
+NTF_QUOTE_SECTIONS = frozenset({"Сообщения нотификации", "Общие шаблоны сообщений"})
+
+
+def _quote_allowed_lines(lines: List[str], code: List[bool]) -> List[bool]:
+    """По строке: True — строка в разделе `## `, где цитата допустима (notification)."""
+    out: List[bool] = []
+    cur = ""
+    for ln, c in zip(lines, code):
+        if not c and ln.startswith("## "):
+            cur = re.sub(r"\s+", " ", ln[3:]).strip()
+        out.append(cur in NTF_QUOTE_SECTIONS)
+    return out
 
 
 def _fc_blockquote_indented_code(fx: "_FileCtx") -> Tuple[List[str], bool]:
@@ -717,9 +734,12 @@ def _fc_blockquote_indented_code(fx: "_FileCtx") -> Tuple[List[str], bool]:
     # 2026-10-30) — сторож выносок к type: glossary не применяется; так же
     # к type: rbac — шаблон rbac.md предписывает выноску «Как читать таблицы»
     # (К-03, 12.12); отступные код-блоки сторожатся по-прежнему
-    _bq = (0 if _GLOSSARY_TYPE_RE.search(_fm_head(fx.text)) else
-           sum(1 for ln, code in zip(lines, _code)
-               if not code and ln.lstrip().startswith(">")))
+    _head = _fm_head(fx.text)
+    _allowed = (_quote_allowed_lines(lines, _code) if _NTF_TYPE_RE.search(_head)
+                else [False] * len(lines))
+    _bq = (0 if _GLOSSARY_TYPE_RE.search(_head) else
+           sum(1 for ln, code, ok_q in zip(lines, _code, _allowed)
+               if not code and not ok_q and ln.lstrip().startswith(">")))
     if _bq:
         ok = False
         report.append(
