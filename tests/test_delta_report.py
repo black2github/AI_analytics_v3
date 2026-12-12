@@ -993,7 +993,9 @@ def test_affected_help_names_step_of_change_input():
 
 def test_render_check_notes_name_delivery_step(tmp_path):
     text = dr.render_check(tmp_path / "delta.md", ["замечание"])
-    assert "«Порядок» create-artifact, шаг сдачи" in text
+    assert ("i замечаний: 1 — отчёт к сдаче не готов (шаг сдачи: доведи и проверь снова)"
+            in text)
+    assert "create-artifact" not in text
     assert "режим C" not in text
 
 

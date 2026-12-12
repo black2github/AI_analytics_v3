@@ -1710,8 +1710,8 @@ def render_check(path: Path, notes: List[str]) -> str:
     L = [f"# Отчёт дельты `{path.name}` — проверка перед сдачей", ""]
     if notes:
         L += [f"- {n}" for n in notes] + ["",
-              f"i замечаний: {len(notes)} — отчёт к сдаче не готов («Порядок» create-artifact, "
-              "шаг сдачи: доведи и проверь снова)"]
+              f"i замечаний: {len(notes)} — отчёт к сдаче не готов "
+              "(шаг сдачи: доведи и проверь снова)"]
     else:
         L.append("OK: отчёт дельты готов к сдаче")
     return "\n".join(L) + "\n"
