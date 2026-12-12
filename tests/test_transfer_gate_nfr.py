@@ -101,7 +101,7 @@ def test_gate_stages_catalog_beside_docs(tmp_path):
     _nfr(src / "nfr")
     keep = tmp_path / "staged"
     lines, ready, _ = _run(src, keep=keep)
-    assert _has(lines, "i [TRF-01] каталог НФТ: 19 страниц — в сборке, раздел nfr/ целевого корня"), \
+    assert _has(lines, "i [TECH-026] каталог НФТ: 19 страниц — в сборке, раздел nfr/ целевого корня"), \
         "\n".join(lines)
     assert (keep / "nfr/README.md").is_file() and (keep / "nfr/nfr-prf.md").is_file()
     assert len(list((keep / "nfr").glob("*.md"))) == 19
@@ -140,7 +140,7 @@ def test_gate_two_catalogs_blocked(tmp_path):
     _nfr(src / "nfr")
     _nfr(src / "docs/nfr")
     lines, ready, _ = _run(src)
-    assert not ready and _has(lines, "✗ [TRF-01] два каталога НФТ: docs/nfr/ и nfr/ рядом с docs/"), \
+    assert not ready and _has(lines, "✗ [TECH-026] два каталога НФТ: docs/nfr/ и nfr/ рядом с docs/"), \
         "\n".join(lines)
 
 
@@ -153,7 +153,7 @@ def test_docs_repo_catalog_checked_no_transfer_line(tmp_path):
     assert not ready and any("нет README.md реестра" in l for l in lines), "\n".join(lines)
 
 
-# ------------------------------------------- CORE-05: версия каталога НФТ, уходящего в --out
+# ------------------------------------------- TECH-002: версия каталога НФТ, уходящего в --out
 
 def _committed_with_nfr(tmp_path: Path) -> Path:
     from tests.test_transfer_gate import git_commit
@@ -167,7 +167,7 @@ def test_dirty_nfr_beside_docs_blocks_out(tmp_path):
     _w(src / "nfr/nfr-prf.md", (src / "nfr/nfr-prf.md").read_text(encoding="utf-8") + "\nправка\n")
     out = _target(tmp_path)
     lines, ready, _ = _run(src, out=out)
-    assert not ready and _has(lines, "✗ [CORE-05] перенос из рабочего дерева: версию комплекта нельзя "
+    assert not ready and _has(lines, "✗ [TECH-002] перенос из рабочего дерева: версию комплекта нельзя "
                                      "получить повторно — незакоммиченных изменений в каталоге "
                                      "комплекта и каталоге НФТ рядом с ним 1 (../nfr/nfr-prf.md)"), \
         "\n".join(lines)
@@ -178,7 +178,7 @@ def test_dirty_nfr_beside_docs_warns_without_out(tmp_path):
     src = _committed_with_nfr(tmp_path)
     _w(src / "nfr/nfr-new.md", "# x\n")
     lines, ready, _ = _run(src)
-    assert _has(lines, "⚠ [CORE-05] незакоммиченные изменения в каталоге комплекта и каталоге НФТ "
+    assert _has(lines, "⚠ [TECH-002] незакоммиченные изменения в каталоге комплекта и каталоге НФТ "
                        "рядом с ним: 1 (../nfr/nfr-new.md)"), "\n".join(lines)
 
 
@@ -187,12 +187,12 @@ def test_clean_nfr_and_dirty_file_elsewhere_pass(tmp_path):
     src = _committed_with_nfr(tmp_path)
     _w(src / "notes.md", "черновик\n")
     lines, ready, _ = _run(src, out=_target(tmp_path))
-    assert ready and _has(lines, "✓ [CORE-05] каталог комплекта без незакоммиченных изменений "
+    assert ready and _has(lines, "✓ [TECH-002] каталог комплекта без незакоммиченных изменений "
                                  "(и каталог НФТ ../nfr/ рядом с ним)"), "\n".join(lines)
 
 
 def test_without_nfr_core05_unchanged(tmp_path):
     from tests.test_transfer_gate import git_commit
     lines, ready, _ = _run(git_commit(make_src(tmp_path)))
-    assert _has(lines, "✓ [CORE-05] каталог комплекта без незакоммиченных изменений")
+    assert _has(lines, "✓ [TECH-002] каталог комплекта без незакоммиченных изменений")
     assert not any("../nfr/" in l for l in lines)

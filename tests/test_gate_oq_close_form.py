@@ -1,5 +1,5 @@
 # tests/test_gate_oq_close_form.py
-"""Пакет П2 ОНБ-В, п. 4 (замечание 77): CORE-20 гейта переноса — строка ⚠ о записях
+"""Пакет П2 ОНБ-В, п. 4 (замечание 77): TECH-008 гейта переноса — строка ⚠ о записях
 журнала, закрытых с даты нормы без коммита, тега или «без изменений». Признак — сторож
 формы закрытия review_guards (один дом); вердикт гейта не меняется."""
 import sys
@@ -25,10 +25,10 @@ def _run(src: Path):
 
 
 def test_closed_without_channel_blocks(tmp_path):
-    """Пакет П3 ОНБ-В (решение владельца 2026-11-09): закрытие без канала — ✗ CORE-20, блокер."""
+    """Пакет П3 ОНБ-В (решение владельца 2026-11-09): закрытие без канала — ✗ TECH-008, блокер."""
     lines, ready, _ = _run(make_src(tmp_path, oq=_oq(f"закрыт: {AFTER}")))
     assert not ready, "\n".join(lines)
-    hit = [ln for ln in lines if ln.startswith("✗ [CORE-20]") and "OQ закрыт без коммита" in ln]
+    hit = [ln for ln in lines if ln.startswith("✗ [TECH-008]") and "OQ закрыт без коммита" in ln]
     assert hit and hit[0].endswith(": 1 — OQ-002"), "\n".join(lines)
     assert lines[-1].startswith("ИТОГ: NOT READY")
 
@@ -51,4 +51,4 @@ def test_one_home_of_feature(tmp_path):
     src = make_src(tmp_path, oq=_oq(f"закрыт: {AFTER}"))
     expect = rg.check_oq_close_form(src / "open-questions.md")[0][2:]
     lines, _r, _ = _run(src)
-    assert f"✗ [CORE-20] {expect}" in lines, "\n".join(lines)
+    assert f"✗ [TECH-008] {expect}" in lines, "\n".join(lines)

@@ -1136,7 +1136,7 @@ def check_report(report_text: str, repo: Optional[Path] = None, base: Optional[s
             notes.extend(_new_ids_outside_matrix_notes(Path(data["kit"]), data))
             # 8. markdown-ссылки постановки: битые (пути от корня, а файл в tasks/)
             #    и ведущие вне репозитория (на канон ../docs-o2new) — прогон 28.10,
-            #    TEAMTB-202610281: 9 новых блокеров CORE-06 гейта из одного файла
+            #    TEAMTB-202610281: 9 новых блокеров CORE-06 (ныне TECH-006) гейта из одного файла
             notes.extend(_task_links_notes(Path(data["kit"]), data))
             # 9. форма карточек, созданных в заходе: selfcheck по комплекту показывает
             #    прежнюю форму общим счётчиком («13 карточек» вместо «12»), и новая

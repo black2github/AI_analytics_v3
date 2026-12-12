@@ -24,6 +24,13 @@
 # Коды: 0 — копия равна коммиту (или обновлена), 1 — --check нашёл расхождения,
 # 2 — ошибка (нет коммита, нет файла в коммите — без частичной записи).
 # Сетевых команд не выполняет: fetch клона базы знаний — отдельное действие.
+#
+# СТОРОЖ РЕДАКЦИИ КРИТЕРИЕВ (постановка К-06, 12.12.2026). --check читает шапку
+# dor/readiness-criteria.md того же коммита базы знаний и сравнивает поля version и date с
+# константами гейта переноса (transfer_gate.CRITERIA_VERSION, CRITERIA_DATE): гейт отчитывается
+# кодами этого списка, таблица кодов гейта сверяется по каждой новой редакции. Расхождение или
+# отсутствие файла — строка ⚠, код выхода --check от неё не меняется. Файл критериев в копию
+# platform/ не копируется.
 
 import argparse
 import json
@@ -40,6 +47,8 @@ ORIGIN_FILE = "origin.json"
 FIXED_FILES = ("scripts/validate_analytics_docs.py", "scripts/russian_yo.py",
                "rules/russian-yo.json")
 _VERSION_RE = re.compile(r"^version:\s*['\"]?([^'\"\s]+)", re.M)
+CRITERIA_PATH = "dor/readiness-criteria.md"
+_DATE_RE = re.compile(r"^date:\s*['\"]?([^'\"\s]+)", re.M)
 
 
 class SyncError(RuntimeError):
@@ -88,6 +97,32 @@ def read_commit(kb: Path, ref: str, skill_dir: str = SKILL_DIR
     return files, origin
 
 
+def criteria_edition(kb: Path, commit: str) -> Optional[Tuple[str, str]]:
+    """(version, date) шапки файла критериев платформы в коммите; файла нет — None."""
+    try:
+        text = _git(kb, "show", f"{commit}:{CRITERIA_PATH}")
+    except SyncError:
+        return None
+    text = text.replace("\r\n", "\n")
+    head = text.split("\n---", 1)[0] if text.startswith("---") else ""
+    v, d = _VERSION_RE.search(head), _DATE_RE.search(head)
+    return (v.group(1) if v else "?", d.group(1) if d else "?")
+
+
+def criteria_check_line(kb: Path, commit: str) -> str:
+    """Строка сторожа редакции критериев: ✓ — совпадает с гейтом, ⚠ — изменилась или файла нет."""
+    import transfer_gate as tg  # константы гейта — их дом; гейт сам импортирует эту утилиту
+    was = f"{tg.CRITERIA_VERSION} от {tg.CRITERIA_DATE}"
+    got = criteria_edition(kb, commit)
+    if got is None:
+        return (f"⚠ редакция критериев платформы изменилась: была {was}, стала — файла "
+                f"{CRITERIA_PATH} в коммите {commit[:7]} нет; сверить таблицу кодов гейта")
+    if got != (tg.CRITERIA_VERSION, tg.CRITERIA_DATE):
+        return (f"⚠ редакция критериев платформы изменилась: была {was}, стала {got[0]} от "
+                f"{got[1]}; сверить таблицу кодов гейта")
+    return f"✓ редакция критериев платформы {was} ({CRITERIA_PATH}) совпадает с гейтом"
+
+
 def origin_bytes(origin: dict) -> bytes:
     return (json.dumps(origin, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
 
@@ -120,6 +155,7 @@ def sync(kb: Path, ref: str = "origin/trunk", dest: Path = DEFAULT_DEST, check: 
     head = (f"база знаний `{origin['commit'][:7]}` от {origin['commit_date'][:10]}, "
             f"artifact-consistency v{origin['skill_version'] or '?'}")
     if check:
+        out(criteria_check_line(kb, origin["commit"]))
         if not write and not stale:
             out(f"✓ копия {dest} равна коммиту: {head}")
             return 0

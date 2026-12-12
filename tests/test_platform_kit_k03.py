@@ -162,7 +162,7 @@ def test_platform_kit_matrix_sync_clean(tmp_path):
 def test_platform_kit_gate_ready(tmp_path):
     lines, ready = gate(build(tmp_path / "kit"))
     assert ready, "\n".join(l for l in lines if l.startswith("✗"))
-    assert not any("TRF-04" in l and "feature-flag" in l and l.startswith("✗") for l in lines)
+    assert not any("TECH-029" in l and "feature-flag" in l and l.startswith("✗") for l in lines)
 
 
 def test_feature_flag_in_platform_types():
@@ -253,7 +253,7 @@ def test_unknown_type_still_undescribed(tmp_path):
     root = build(tmp_path / "kit")
     _w(root / "srs/widget.md", "---\nid: WGT-001\ntype: widget\nservice: X\n---\n\n# В\n")
     lines, ready = gate(root)
-    assert any(l.startswith("✗ [TRF-04]") and "widget" in l for l in lines)
+    assert any(l.startswith("✗ [TECH-029]") and "widget" in l for l in lines)
 
 
 def test_blockquote_in_other_type_rejected(tmp_path):
@@ -271,7 +271,7 @@ def test_phantom_flag_rejected(tmp_path):
     rep, warn = ms.check(root)
     assert warn and any("строка без документа" in l and "FLAG-009" in l for l in rep)
     lines, ready = gate(root)
-    assert not ready and any(l.startswith("✗ [SDLC-09]") and "FLAG-009" in l for l in lines)
+    assert not ready and any(l.startswith("✗ [TECH-025]") and "FLAG-009" in l for l in lines)
 
 
 def test_tech_docs_and_bpm_not_read_by_link_debts_titles(tmp_path):

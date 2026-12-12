@@ -46,38 +46,38 @@ def _with_flag(tmp_path: Path, readme: str = _README) -> Path:
 
 def test_outside_type_not_described_blocks(tmp_path):
     lines, ready, _ = _run(_with_flag(tmp_path))
-    assert not ready and _has(lines, "✗ [TRF-04] типы вне закрытого набора платформы не описаны в "
+    assert not ready and _has(lines, "✗ [TECH-029] типы вне закрытого набора платформы не описаны в "
                                      "README комплекта: agent ×1 (AGT)"), "\n".join(lines)
 
 
 def test_outside_type_described_by_kit_prefix_is_info(tmp_path):
     readme = _README.replace("| **FUN** | Функция |", "| **FUN** | Функция |\n| **AGT** | Агент |")
     lines, ready, _ = _run(_with_flag(tmp_path, readme))
-    assert _has(lines, "i [TRF-04] типы вне закрытого набора платформы: agent ×1 — объявлены"), \
+    assert _has(lines, "i [TECH-029] типы вне закрытого набора платформы: agent ×1 — объявлены"), \
         "\n".join(lines)
-    assert not _has(lines, "✗ [TRF-04]")
+    assert not _has(lines, "✗ [TECH-029]")
 
 
 def test_outside_type_described_by_token_is_info(tmp_path):
     readme = _README.replace("### Поля frontmatter", "Тип `agent` — агент.\n\n### Поля frontmatter")
     lines, _r, _d = _run(_with_flag(tmp_path, readme))
-    assert _has(lines, "i [TRF-04] типы вне закрытого набора платформы: agent ×1 — объявлены")
+    assert _has(lines, "i [TECH-029] типы вне закрытого набора платформы: agent ×1 — объявлены")
 
 
 def test_description_outside_legend_not_counted(tmp_path):
     readme = _README + "\n| **AGT** | Агент |\n"  # в разделе «Разделы», не в «Условных обозначениях»
     lines, _r, _d = _run(_with_flag(tmp_path, readme))
-    assert _has(lines, "✗ [TRF-04] типы вне закрытого набора платформы не описаны")
+    assert _has(lines, "✗ [TECH-029] типы вне закрытого набора платформы не описаны")
 
 
 def test_platform_type_not_described_warns(tmp_path):
     readme = _README.replace("| **FUN** | Функция |\n", "")
     lines, ready, _ = _run(make_src(tmp_path), fmt="log")
-    assert _has(lines, "✓ [TRF-04] все типы комплекта в закрытом наборе платформы и описаны в README")
+    assert _has(lines, "✓ [TECH-029] все типы комплекта в закрытом наборе платформы и описаны в README")
     src = make_src(tmp_path / "b")
     _w(src / "docs/README.md", readme)
     lines, ready, _ = _run(src)
-    assert _has(lines, "⚠ [TRF-04] типы из набора платформы не описаны в README комплекта: function ×1 "
+    assert _has(lines, "⚠ [TECH-029] типы из набора платформы не описаны в README комплекта: function ×1 "
                        "(FUN)"), "\n".join(lines)
 
 
@@ -97,11 +97,11 @@ def test_prefix_derived_from_kit_not_dictionary(tmp_path):
 
 def test_readme_matrix_link(tmp_path):
     lines, _r, _d = _run(make_src(tmp_path))
-    assert _has(lines, "✓ [SDLC-08] README ссылается на traceability-matrix.md")
+    assert _has(lines, "✓ [TECH-003] README ссылается на traceability-matrix.md")
     src = make_src(tmp_path / "b")
     _w(src / "docs/README.md", _README.replace("- [Матрица трассировки](traceability-matrix.md)\n", ""))
     lines, ready, _ = _run(src)
-    assert ready and _has(lines, "⚠ [SDLC-08] README не ссылается на traceability-matrix.md")
+    assert ready and _has(lines, "⚠ [TECH-003] README не ссылается на traceability-matrix.md")
 
 
 # ---------------------------------------------------------------- П11
@@ -117,13 +117,13 @@ def _with_call(tmp_path: Path, body: str, matrix: str = None, rel: str = _CALL_R
 
 def test_call_ext_with_base_contract_link_passes(tmp_path):
     lines, ready, _ = _run(_with_call(tmp_path, _BASE))
-    assert ready and _has(lines, "✓ [SDLC-02] карточки внешнего вызова ведут к базовому контракту: "
+    assert ready and _has(lines, "✓ [TECH-012] карточки внешнего вызова ведут к базовому контракту: "
                                  "ссылкой — 1 из 1"), "\n".join(lines)
 
 
 def test_call_ext_without_link_blocks(tmp_path):
     lines, ready, _ = _run(_with_call(tmp_path, "**Базовый контракт:** опубликованной карточки нет.\n"))
-    assert not ready and _has(lines, "✗ [SDLC-02] карточки внешнего вызова без ссылки на базовый "
+    assert not ready and _has(lines, "✗ [TECH-012] карточки внешнего вызова без ссылки на базовый "
                                      "контракт: 1 из 1 (CALL-EXT-001)"), "\n".join(lines)
     assert any("строку долга «у владельца»" in l for l in lines)
 
@@ -132,14 +132,14 @@ def test_call_ext_repo_root_or_examples_link_not_counted(tmp_path):
     body = ("[репозиторий](https://gitlab.gboteam.ru/EAN/docs-external-contracts) и "
             "[примеры](https://gitlab.gboteam.ru/EAN/docs-external-contracts/-/tree/HEAD/esk/examples)\n")
     lines, ready, _ = _run(_with_call(tmp_path, body))
-    assert not ready and _has(lines, "✗ [SDLC-02] карточки внешнего вызова без ссылки")
+    assert not ready and _has(lines, "✗ [TECH-012] карточки внешнего вызова без ссылки")
 
 
 def test_call_ext_examples_md_link_not_counted(tmp_path):
     body = ("[пример](https://gitlab.gboteam.ru/EAN/docs-external-contracts/-/blob/HEAD/esk/examples/"
             "request.md)\n")
     lines, ready, _ = _run(_with_call(tmp_path, body))
-    assert not ready and _has(lines, "✗ [SDLC-02] карточки внешнего вызова без ссылки"), "\n".join(lines)
+    assert not ready and _has(lines, "✗ [TECH-012] карточки внешнего вызова без ссылки"), "\n".join(lines)
 
 
 def test_call_ext_debt_row_counts(tmp_path):
@@ -149,7 +149,7 @@ def test_call_ext_debt_row_counts(tmp_path):
     src = _with_call(tmp_path, "без ссылки\n", matrix=_MATRIX_BASE + debts)
     _w(src / "docs/README.md", readme)
     lines, _r, _d = _run(src)
-    assert _has(lines, "✓ [SDLC-02] карточки внешнего вызова ведут к базовому контракту: ссылкой — 0 "
+    assert _has(lines, "✓ [TECH-012] карточки внешнего вызова ведут к базовому контракту: ссылкой — 0 "
                        "из 1; строкой долга — 1 (CALL-EXT-001)"), "\n".join(lines)
 
 
@@ -157,18 +157,18 @@ def test_call_ext_part_form_and_internal_ignored(tmp_path):
     src = _with_call(tmp_path, "без ссылки\n", rel="srs/agr/contract-call/call-agr-ext-01.md",
                      cid="CALL-AGR-EXT-01")
     lines, _r, _d = _run(src)
-    assert _has(lines, "✗ [SDLC-02] карточки внешнего вызова без ссылки на базовый контракт: 1 из 1 "
+    assert _has(lines, "✗ [TECH-012] карточки внешнего вызова без ссылки на базовый контракт: 1 из 1 "
                        "(CALL-AGR-EXT-01)"), "\n".join(lines)
     src = _with_call(tmp_path / "b", "без ссылки\n", rel="srs/contract-call/internal/call-int-001.md",
                      cid="CALL-INT-001")
     lines, _r, _d = _run(src)
-    assert not any("[SDLC-02]" in l for l in lines)
+    assert not any("[TECH-012]" in l for l in lines)
 
 
 def test_call_ext_after_step_and_selfcheck_warn(tmp_path):
     src = _with_call(tmp_path, "без ссылки\n")
     lines, _r, _d = _run(src, after_step=True)
-    assert _has(lines, "⚠ [SDLC-02] карточки внешнего вызова без ссылки")
+    assert _has(lines, "⚠ [TECH-012] карточки внешнего вызова без ссылки")
     rep, ok = sc.run(src / "docs", None)
     assert any(l.startswith("⚠ внешний вызов: карточки внешнего вызова без ссылки") for l in rep)
     rep0, ok0 = sc.run(_with_call(tmp_path / "c", _BASE) / "docs", None)
@@ -182,7 +182,7 @@ def test_out_from_dirty_kit_blocks(tmp_path):
     _w(src / "docs/glossary.md", "---\nid: GLO-001\ntype: glossary\n---\n# Г правка\n")
     out = _target(tmp_path)
     lines, ready, _ = _run(src, out=out)
-    assert not ready and _has(lines, "✗ [CORE-05] перенос из рабочего дерева: версию комплекта нельзя "
+    assert not ready and _has(lines, "✗ [TECH-002] перенос из рабочего дерева: версию комплекта нельзя "
                                      "получить повторно — незакоммиченных изменений в каталоге "
                                      "комплекта 1 (glossary.md)"), "\n".join(lines)
     assert not (out / "traceability-matrix.md").exists()
@@ -192,7 +192,7 @@ def test_dirty_without_out_warns(tmp_path):
     src = git_commit(make_src(tmp_path))
     _w(src / "docs/srs/new.md", "# новый\n")
     lines, ready, _ = _run(src)
-    assert _has(lines, "⚠ [CORE-05] незакоммиченные изменения в каталоге комплекта: 1 (srs/new.md)")
+    assert _has(lines, "⚠ [TECH-002] незакоммиченные изменения в каталоге комплекта: 1 (srs/new.md)")
 
 
 def test_service_files_and_outside_kit_changes_ignored(tmp_path):
@@ -201,12 +201,12 @@ def test_service_files_and_outside_kit_changes_ignored(tmp_path):
     _w(src / "open-questions.md", "# OQ\n")             # вне каталога комплекта
     out = _target(tmp_path)
     lines, ready, _ = _run(src, out=out)
-    assert ready and _has(lines, "✓ [CORE-05] каталог комплекта без незакоммиченных изменений"), \
+    assert ready and _has(lines, "✓ [TECH-002] каталог комплекта без незакоммиченных изменений"), \
         "\n".join(lines)
 
 
 def test_not_git_kit(tmp_path):
     lines, ready, _ = _run(make_src(tmp_path))
-    assert ready and _has(lines, "i [CORE-05] каталог комплекта не под git — версия не фиксируется")
+    assert ready and _has(lines, "i [TECH-002] каталог комплекта не под git — версия не фиксируется")
     lines, ready, _ = _run(make_src(tmp_path / "b"), out=_target(tmp_path))
-    assert not ready and _has(lines, "✗ [CORE-05] каталог комплекта не под git")
+    assert not ready and _has(lines, "✗ [TECH-002] каталог комплекта не под git")

@@ -1,6 +1,6 @@
 # tests/test_gate_codeowners_manifest_fields.py
-"""Пакет П2 ОНБ-В, п. 3 (замечание 62): CORE-04 — ✗ при плейсхолдере «@REPLACE_…» в
-CODEOWNERS; SDLC-07 — ⚠ при плейсхолдере «REPLACE_…» в строковом поле паспорта, пустых
+"""Пакет П2 ОНБ-В, п. 3 (замечание 62): TECH-021 — ✗ при плейсхолдере «@REPLACE_…» в
+CODEOWNERS; TECH-022 — ⚠ при плейсхолдере «REPLACE_…» в строковом поле паспорта, пустых
 обязательных полях teamInfo и projectType вне словаря схемы техбука."""
 import json
 import sys
@@ -32,7 +32,7 @@ def _gate(out: Path):
 
 def test_codeowners_placeholder_blocks(tmp_path):
     g = _gate(_out(tmp_path, "# владельцы\n/ @REPLACE_GITLAB_USER\n", _MF))
-    bad = [ln for ln in g.render() if ln.startswith("✗ [CORE-04]")]
+    bad = [ln for ln in g.render() if ln.startswith("✗ [TECH-021]")]
     assert bad and "плейсхолдер вместо владельца в строках ×1" in bad[0], g.render()
     assert g.blockers == 1
 
@@ -50,25 +50,25 @@ def test_codeowners_placeholder_in_domain_root_mode(tmp_path):
     (root / "kit").mkdir(parents=True)
     (root / "CODEOWNERS").write_text("/kit/ @REPLACE_TEAM\n", encoding="utf-8")
     tg._check_codeowners(g, root / "kit", root, "в репозитории документации")
-    assert any(ln.startswith("✗ [CORE-04] CODEOWNERS (CODEOWNERS): плейсхолдер") for ln in g.render())
+    assert any(ln.startswith("✗ [TECH-021] CODEOWNERS (CODEOWNERS): плейсхолдер") for ln in g.render())
 
 
 def test_manifest_without_team_warned(tmp_path):
     mf = dict(_MF, teamInfo={"projectType": "ECO_AN", "platform": False})
     g = _gate(_out(tmp_path, mf=mf))
-    warn = [ln for ln in g.render() if ln.startswith("⚠ [SDLC-07]")]
-    assert warn == ["⚠ [SDLC-07] gpb-manifest.json: teamInfo: нет или пусто обязательных полей — team"]
+    warn = [ln for ln in g.render() if ln.startswith("⚠ [TECH-022]")]
+    assert warn == ["⚠ [TECH-022] gpb-manifest.json: teamInfo: нет или пусто обязательных полей — team"]
     assert g.blockers == 0
 
 
 def test_manifest_placeholder_blocks_project_type_warned(tmp_path):
-    """Пакет П3 ОНБ-В (решение владельца 2026-11-09): плейсхолдер «REPLACE_…» — ✗ SDLC-07; тип
+    """Пакет П3 ОНБ-В (решение владельца 2026-11-09): плейсхолдер «REPLACE_…» — ✗ TECH-022; тип
     вне словаря — ⚠ как прежде."""
     mf = dict(_MF, emailItLeader="REPLACE_ME", teamInfo={"team": "REPLACE_TEAM",
                                                           "projectType": "EAN", "platform": False})
     lines = _gate(_out(tmp_path, mf=mf)).render()
-    err = [ln for ln in lines if ln.startswith("✗ [SDLC-07]")]
-    warn = [ln for ln in lines if ln.startswith("⚠ [SDLC-07]")]
+    err = [ln for ln in lines if ln.startswith("✗ [TECH-022]")]
+    warn = [ln for ln in lines if ln.startswith("⚠ [TECH-022]")]
     assert len(err) == 1 and len(warn) == 1, lines
     assert "плейсхолдер в полях ×2: emailItLeader=REPLACE_ME, teamInfo.team=REPLACE_TEAM" in err[0]
     assert "teamInfo.projectType «EAN» вне словаря схемы" in warn[0]
@@ -78,20 +78,20 @@ def test_manifest_null_contact_not_blocking(tmp_path):
     """НЕсрабатывание (П3 п. 2): null в контактном поле — норма стандарта, ни ✗, ни ⚠."""
     mf = dict(_MF, emailItLeader=None)
     lines = _gate(_out(tmp_path, mf=mf)).render()
-    assert not [ln for ln in lines if ln.startswith(("✗ [SDLC-07]", "⚠ [SDLC-07]"))], lines
+    assert not [ln for ln in lines if ln.startswith(("✗ [TECH-022]", "⚠ [TECH-022]"))], lines
 
 
 def test_manifest_without_teaminfo_warned(tmp_path):
     mf = {k: v for k, v in _MF.items() if k != "teamInfo"}
-    warn = [ln for ln in _gate(_out(tmp_path, mf=mf)).render() if ln.startswith("⚠ [SDLC-07]")]
+    warn = [ln for ln in _gate(_out(tmp_path, mf=mf)).render() if ln.startswith("⚠ [TECH-022]")]
     assert warn and "секции teamInfo нет" in warn[0]
 
 
 def test_sample_manifest_silent(tmp_path):
     # образец техбука, null в контактном поле — норма: строк нет
     lines = _gate(_out(tmp_path, mf=_MF)).render()
-    assert not any(ln.startswith(("⚠ [SDLC-07]", "✗ [")) for ln in lines), lines
-    assert any(ln.startswith("✓ [SDLC-07]") for ln in lines)
+    assert not any(ln.startswith(("⚠ [TECH-022]", "✗ [")) for ln in lines), lines
+    assert any(ln.startswith("✓ [TECH-022]") for ln in lines)
 
 
 def test_platform_false_is_not_empty(tmp_path):

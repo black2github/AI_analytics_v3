@@ -65,26 +65,26 @@ def _has(lines, prefix):
 
 def test_platform_service_without_brd_is_info(tmp_path):
     lines, ready, _ = _run(make_src(tmp_path))
-    assert ready and _has(lines, "i [SDLC-06] не применяется: платформенный сервис «X»"), lines
+    assert ready and _has(lines, "i [AN-013] не применяется: платформенный сервис «X»"), lines
 
 
 def test_product_service_without_brd_blocks(tmp_path):
     lines, ready, _ = _run(make_src(tmp_path), catalog=_catalog(tmp_path))
-    assert not ready and _has(lines, "✗ [SDLC-06] слой BRD обязателен для продуктового сервиса "
+    assert not ready and _has(lines, "✗ [AN-013] слой BRD обязателен для продуктового сервиса "
                                      "(conventions §5)"), "\n".join(lines)
     assert any("сервис «X» продуктовый" in l for l in lines)
 
 
 def test_service_not_in_catalog_blocks(tmp_path):
     lines, ready, _ = _run(make_src(tmp_path), catalog=_catalog(tmp_path, platform=True, code="Y"))
-    assert not ready and any(l.startswith("✗ [SDLC-06]") and "не найден в каталоге" in l
+    assert not ready and any(l.startswith("✗ [AN-013]") and "не найден в каталоге" in l
                              for l in lines), "\n".join(lines)
 
 
 def test_catalog_unavailable_blocks(tmp_path, monkeypatch):
     monkeypatch.setattr(tg.sc, "canon_catalog_path", lambda: None)
     lines, ready, _ = _run(make_src(tmp_path))
-    assert not ready and any(l.startswith("✗ [SDLC-06]") and "каталог сервисов недоступен: "
+    assert not ready and any(l.startswith("✗ [AN-013]") and "каталог сервисов недоступен: "
                              "платформенный сервис определяется только по каталогу — задайте "
                              "--catalog" in l for l in lines), "\n".join(lines)
 
@@ -92,7 +92,7 @@ def test_catalog_unavailable_blocks(tmp_path, monkeypatch):
 def test_catalog_unavailable_with_brd_passes(tmp_path, monkeypatch):
     monkeypatch.setattr(tg.sc, "canon_catalog_path", lambda: None)
     lines, ready, _ = _run(_with_brd(tmp_path))
-    assert _has(lines, "✓ [SDLC-06] слой BRD есть: документов brd/ с id 1"), "\n".join(lines)
+    assert _has(lines, "✓ [AN-013] слой BRD есть: документов brd/ с id 1"), "\n".join(lines)
     assert ready, "\n".join(lines)
 
 
@@ -104,21 +104,21 @@ def test_brd_deferred_full_is_warning_in_report(tmp_path):
     lines, ready, data = _run(src, catalog=_catalog(tmp_path), brd_deferred=_DEFERRED,
                               fmt="table")
     assert ready, "\n".join(lines)
-    assert any("⚠ предупреждение | SDLC-06 | слой BRD | слой BRD отложен (--brd-deferred): миграция "
+    assert any("⚠ предупреждение | AN-013 | слой BRD | слой BRD отложен (--brd-deferred): миграция "
                "идёт по частям; ответственный: Иванов И.; срок: 2026-12-20" in l for l in lines)
     rep = tmp_path / "r.md"
     tg.write_report(rep, src, lines, data)
     text = rep.read_text(encoding="utf-8")
     assert f"Слой BRD отложен (--brd-deferred): {_DEFERRED}." in text
     manual = text[text.index("## Ручная часть протокола"):]
-    assert f"- **SDLC-06** — слой BRD отложен ключом --brd-deferred: {_DEFERRED}" in manual
+    assert f"- **AN-013** — слой BRD отложен ключом --brd-deferred: {_DEFERRED}" in manual
     assert "verify-brd-vs-srs" in manual
 
 
 def test_brd_deferred_without_term_blocks(tmp_path):
     lines, ready, _ = _run(make_src(tmp_path), catalog=_catalog(tmp_path),
                            brd_deferred="миграция по частям; ответственный: Иванов И.")
-    assert not ready and any(l.startswith("✗ [SDLC-06]") and "--brd-deferred без поля «срок»" in l
+    assert not ready and any(l.startswith("✗ [AN-013]") and "--brd-deferred без поля «срок»" in l
                              for l in lines), "\n".join(lines)
 
 
@@ -139,7 +139,7 @@ def test_report_without_deferred_keeps_manual_sdlc06(tmp_path):
     tg.write_report(rep, src, lines, data)
     text = rep.read_text(encoding="utf-8")
     assert "Слой BRD отложен" not in text
-    assert "- **SDLC-06** — независимая сверка BRD с карточками (verify-brd-vs-srs) выполнена" in text
+    assert "- **AN-013** — независимая сверка BRD с карточками (verify-brd-vs-srs) выполнена" in text
 
 
 # ---------------------------------------------------------------- П7
@@ -147,21 +147,21 @@ def test_report_without_deferred_keeps_manual_sdlc06(tmp_path):
 def test_brd_sections_and_zero_gates_pass(tmp_path):
     lines, ready, _ = _run(_with_brd(tmp_path), catalog=_catalog(tmp_path))
     assert ready, "\n".join(lines)
-    assert _has(lines, "✓ [SDLC-06] секции BRD-1…BRD-5 есть; гейты BRD-5 нулевые (2)")
+    assert _has(lines, "✓ [AN-013] секции BRD-1…BRD-5 есть; гейты BRD-5 нулевые (2)")
     assert any("остальные гейты — по заявленному значению" in l for l in lines)
-    assert not _has(lines, "⚠ [SDLC-06] пересчёт")
+    assert not _has(lines, "⚠ [AN-013] пересчёт")
 
 
 def test_missing_brd_section_blocks(tmp_path):
     lines, ready, _ = _run(_with_brd(tmp_path, _brd_sections(drop="3")), catalog=_catalog(tmp_path))
-    assert not ready and _has(lines, "✗ [SDLC-06] в матрице нет секций бизнес-слоя: BRD-3"), \
+    assert not ready and _has(lines, "✗ [AN-013] в матрице нет секций бизнес-слоя: BRD-3"), \
         "\n".join(lines)
 
 
 def test_nonzero_gate_blocks(tmp_path):
     gates = _GATES + "| Сироты BRD (F/US/FR/BR/UC без связи с SRS) | 2 фичи (F-CL-10, F-BNK-08) |\n"
     lines, ready, _ = _run(_with_brd(tmp_path, _brd_sections(gates)), catalog=_catalog(tmp_path))
-    hit = [l for l in lines if l.startswith("✗ [SDLC-06] гейты достаточности BRD-5 не нулевые")]
+    hit = [l for l in lines if l.startswith("✗ [AN-013] гейты достаточности BRD-5 не нулевые")]
     assert not ready and hit and "= «2 фичи (F-CL-10, F-BNK-08)»" in hit[0], "\n".join(lines)
 
 
@@ -177,13 +177,13 @@ def test_section_title_variants_by_prefix(tmp_path):
     secs = _brd_sections().replace("## BRD-5. Разрывы и сироты: гейты достаточности BRD",
                                    "## BRD-5. Достаточность BRD: гейты покрытия")
     lines, ready, _ = _run(_with_brd(tmp_path, secs), catalog=_catalog(tmp_path))
-    assert ready and _has(lines, "✓ [SDLC-06] секции BRD-1…BRD-5 есть"), "\n".join(lines)
+    assert ready and _has(lines, "✓ [AN-013] секции BRD-1…BRD-5 есть"), "\n".join(lines)
 
 
 def test_recount_function_without_us_is_warning(tmp_path):
     lines, ready, _ = _run(_with_brd(tmp_path, _brd_sections(fun="—")), catalog=_catalog(tmp_path))
     assert ready, "\n".join(lines)
-    assert _has(lines, "⚠ [SDLC-06] пересчёт по комплекту расходится с заявленными нулями: функции "
+    assert _has(lines, "⚠ [AN-013] пересчёт по комплекту расходится с заявленными нулями: функции "
                        "без US (нет в BRD-1): 1 (FUN-CL-01)"), "\n".join(lines)
 
 
@@ -217,7 +217,7 @@ def test_layer_link_from_document_blocks(tmp_path):
     _w(src / "docs/brd/features/f-cl-01.md",
        _FEATURE + "\nСм. [функцию](../../srs/function/client/fun-cl-01-f1.md).\n")
     lines, ready, _ = _run(src, catalog=_catalog(tmp_path))
-    assert not ready and _has(lines, "✗ [SDLC-01] ссылки между слоями BRD и SRS в телах документов: "
+    assert not ready and _has(lines, "✗ [AN-013] ссылки между слоями BRD и SRS в телах документов: "
                                      "1 (brd/features/f-cl-01.md → srs/function/client/"
                                      "fun-cl-01-f1.md)"), "\n".join(lines)
 
@@ -227,8 +227,8 @@ def test_layer_links_between_readme_not_considered(tmp_path):
     _w(src / "docs/brd/README.md", "# BRD\n\nСм. [SRS](../srs/README.md).\n")
     _w(src / "docs/srs/README.md", "# SRS\n\n[BRD](../brd/README.md)\n")
     lines, ready, _ = _run(src, catalog=_catalog(tmp_path))
-    sdlc01 = [l for l in lines if "[SDLC-01]" in l and "между слоями" in l]
-    assert sdlc01 == ["✓ [SDLC-01] ссылок между слоями BRD и SRS нет (conventions §5.4)"], \
+    sdlc01 = [l for l in lines if "[AN-013]" in l and "между слоями" in l]
+    assert sdlc01 == ["✓ [AN-013] ссылок между слоями BRD и SRS нет (conventions §5.4)"], \
         "\n".join(lines)
     assert not any("навигация" in l for l in lines)
 
@@ -240,7 +240,7 @@ def test_readme_as_link_source_or_target_not_considered(tmp_path):
     _w(src / "docs/srs/README.md", "# SRS\n")
     _w(src / "docs/brd/features/f-cl-01.md", _FEATURE + "\nСм. [оглавление SRS](../../srs/README.md).\n")
     lines, ready, _ = _run(src, catalog=_catalog(tmp_path))
-    assert not _has(lines, "✗ [SDLC-01]") and not _has(lines, "⚠ [SDLC-01]"), "\n".join(lines)
+    assert not _has(lines, "✗ [AN-013]") and not _has(lines, "⚠ [AN-013]"), "\n".join(lines)
 
 
 def test_readme_excluded_body_link_still_blocks(tmp_path):
@@ -250,7 +250,7 @@ def test_readme_excluded_body_link_still_blocks(tmp_path):
     _w(src / "docs/brd/features/f-cl-01.md",
        _FEATURE + "\nСм. [функцию](../../srs/function/client/fun-cl-01-f1.md).\n")
     lines, ready, _ = _run(src, catalog=_catalog(tmp_path))
-    assert not ready and _has(lines, "✗ [SDLC-01] ссылки между слоями BRD и SRS в телах документов: "
+    assert not ready and _has(lines, "✗ [AN-013] ссылки между слоями BRD и SRS в телах документов: "
                                      "1 (brd/features/f-cl-01.md"), "\n".join(lines)
 
 
@@ -260,7 +260,7 @@ def test_layer_link_in_code_block_and_external_ignored(tmp_path):
        _FEATURE + "\n```\n[x](../../srs/function/client/fun-cl-01-f1.md)\n```\n"
                   "[внешняя](https://example.org/srs/a.md)\n")
     lines, ready, _ = _run(src, catalog=_catalog(tmp_path))
-    assert _has(lines, "✓ [SDLC-01] ссылок между слоями BRD и SRS нет"), "\n".join(lines)
+    assert _has(lines, "✓ [AN-013] ссылок между слоями BRD и SRS нет"), "\n".join(lines)
 
 
 # ---------------------------------------------------------------- режимы
@@ -270,10 +270,10 @@ def test_after_step_brd_lines_are_warnings(tmp_path):
     _w(src / "docs/brd/features/f-cl-01.md",
        _FEATURE + "\nСм. [функцию](../../srs/function/client/fun-cl-01-f1.md).\n")
     lines, ready, _ = _run(src, catalog=_catalog(tmp_path), after_step=True)
-    assert _has(lines, "⚠ [SDLC-06] в матрице нет секций бизнес-слоя: BRD-3"), "\n".join(lines)
-    assert _has(lines, "⚠ [SDLC-01] ссылки между слоями BRD и SRS в телах документов")
+    assert _has(lines, "⚠ [AN-013] в матрице нет секций бизнес-слоя: BRD-3"), "\n".join(lines)
+    assert _has(lines, "⚠ [AN-013] ссылки между слоями BRD и SRS в телах документов")
     lines, _r, _d = _run(make_src(tmp_path / "b"), catalog=_catalog(tmp_path), after_step=True)
-    assert _has(lines, "⚠ [SDLC-06] слой BRD обязателен для продуктового сервиса")
+    assert _has(lines, "⚠ [AN-013] слой BRD обязателен для продуктового сервиса")
 
 
 def test_selfcheck_brd_lines_are_warnings_verdict_unchanged(tmp_path):

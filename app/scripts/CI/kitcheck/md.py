@@ -432,7 +432,7 @@ def in_sources_dir(p: Path, docs: Path, sources: Optional[Path] = None) -> bool:
 
 # Служебные файлы миграции — журнал вопросов, обратная связь, журналы координации,
 # промежуточные выгрузки таблиц: не документы комплекта. В репозиторий документации не
-# переезжают (гейт переноса, stage_kit, TRF-02) и в «Реестр ID» матрицы не выводятся
+# переезжают (гейт переноса, stage_kit, TECH-027) и в «Реестр ID» матрицы не выводятся
 # (matrix_sync). Перечень — один дом для обоих.
 MIGRATION_SERVICE_NAMES = frozenset({"open-questions.md", "feedback.md", "coordination-log.md",
                                      "coordination-state.md"})

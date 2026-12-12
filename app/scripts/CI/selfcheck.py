@@ -1586,7 +1586,7 @@ def _kc_brd_layer(ctx: "_KitCtx") -> Tuple[List[str], bool]:
 
 
 def _kc_doc_types(ctx: "_KitCtx") -> Tuple[List[str], bool]:
-    # типы документов объявлены (гейт переноса TRF-04, постановка 2026-11-19, П9): тип вне набора
+    # типы документов объявлены (гейт переноса TECH-029, постановка 2026-11-19, П9): тип вне набора
     # платформы не описан в README — ⚠ (гейт — ✗); тип из набора не описан — ⚠
     def lines() -> Tuple[List[str], bool]:
         readme = ctx.docs / "README.md"
@@ -1600,7 +1600,7 @@ def _kc_doc_types(ctx: "_KitCtx") -> Tuple[List[str], bool]:
 
 
 def _kc_call_ext_base(ctx: "_KitCtx") -> Tuple[List[str], bool]:
-    # внешний вызов ведёт к контракту (гейт переноса SDLC-02, постановка 2026-11-19, П11): ⚠
+    # внешний вызов ведёт к контракту (гейт переноса TECH-012, постановка 2026-11-19, П11): ⚠
     rep, _ = _safe(lambda: ([f"⚠ внешний вызов: {t} (гейт переноса — ✗)"
                              for m, t in call_ext_lines(call_ext_without_contract(ctx.docs))
                              if m == "✗"], True))

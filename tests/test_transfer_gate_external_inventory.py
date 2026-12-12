@@ -138,7 +138,7 @@ def test_src_mode_locator_line(tmp_path):
     assert _inv_line(lines) == f"i [ПРИБОР] опись: {(root / 'inventory.md').as_posix()}"
 
 
-# ---------------------------------------------------------------- проброс в прибор и CORE-20
+# ---------------------------------------------------------------- проброс в прибор и TECH-008
 
 def test_keys_passed_to_selfcheck(tmp_path, monkeypatch):
     repo = make_target(tmp_path)
@@ -158,7 +158,7 @@ def test_keys_passed_to_selfcheck(tmp_path, monkeypatch):
 
 
 def test_own_debts_read_external_inventory_and_plan(tmp_path):
-    # CORE-20 «долги на собственный заход» читает ту же внешнюю опись и план рядом с ней
+    # TECH-008 «долги на собственный заход» читает ту же внешнюю опись и план рядом с ней
     repo = make_target(tmp_path)
     src = make_src_archive(tmp_path)
     _w(src / "inventory.md", _INV + "| 101 | [КК] Живая страница | р | ТТ | 1 | srs/core/function | с |\n")

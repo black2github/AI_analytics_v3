@@ -83,15 +83,15 @@ def test_ready_without_validator(tmp_path):
     assert ready, "\n".join(lines)
     assert lines[-1].startswith("ИТОГ: READY — блокеров 0")
     assert data["verdict"] == "READY"
-    assert any("[CORE-20] открытых вопросов без долга нет" in l for l in lines)
-    assert any("[SDLC-04] раздел пуст — собственных методов нет" in l for l in lines)
+    assert any("[TECH-008] открытых вопросов без долга нет" in l for l in lines)
+    assert any("[TECH-018] раздел пуст — собственных методов нет" in l for l in lines)
     assert any("[ВАЛИДАТОР] валидатор платформы отключён" in l for l in lines)
 
 
 def test_open_question_blocks(tmp_path):
     lines, ready, _ = _run(make_src(tmp_path, oq=_OQ_OPEN))
     assert not ready
-    assert any(l.startswith("✗ [CORE-20] открытые вопросы без долга в матрице: 1 (OQ-002)") for l in lines)
+    assert any(l.startswith("✗ [TECH-008] открытые вопросы без долга в матрице: 1 (OQ-002)") for l in lines)
     assert lines[-1].startswith("ИТОГ: NOT READY")
 
 
@@ -99,7 +99,7 @@ def test_missing_api_section_blocks(tmp_path):
     m = _MATRIX.replace(_API_SEC, "")
     lines, ready, _ = _run(make_src(tmp_path, matrix=m))
     assert not ready
-    assert any(l.startswith("✗ [SDLC-04] раздела нет") for l in lines)
+    assert any(l.startswith("✗ [TECH-018] раздела нет") for l in lines)
 
 
 def test_api_dir_blocks(tmp_path):
@@ -107,7 +107,7 @@ def test_api_dir_blocks(tmp_path):
     _w(src / "docs/api/x-openapi.yaml", "openapi: 3.0.1\n")
     lines, ready, _ = _run(src)
     assert not ready
-    assert any(l.startswith("✗ [TRF-03] контракты в комплекте (api/") for l in lines)
+    assert any(l.startswith("✗ [TECH-028] контракты в комплекте (api/") for l in lines)
 
 
 def test_service_files_not_staged(tmp_path):
@@ -152,10 +152,10 @@ def test_missing_readme_blocks_and_legend_warns(tmp_path):
     src = make_src(tmp_path)
     (src / "docs/README.md").unlink()
     lines, ready, _ = _run(src)
-    assert not ready and any(l.startswith("✗ [SDLC-08] README.md комплекта отсутствует") for l in lines)
+    assert not ready and any(l.startswith("✗ [TECH-023] README.md комплекта отсутствует") for l in lines)
     _w(src / "docs/README.md", "# К\n\n## Разделы\n")
     lines, ready, _ = _run(src)
-    assert ready and any(l.startswith("⚠ [SDLC-08] README.md без раздела") for l in lines)
+    assert ready and any(l.startswith("⚠ [TECH-023] README.md без раздела") for l in lines)
 
 
 def test_selfcheck_defect_blocks_with_criterion(tmp_path):
@@ -163,7 +163,7 @@ def test_selfcheck_defect_blocks_with_criterion(tmp_path):
     _w(src / "docs/srs/function/client/fun-cl-01-f1.md", _CARD.replace("../../../traceability-matrix.md", "../none.md"))
     lines, ready, _ = _run(src)
     assert not ready
-    assert any(l.startswith("✗ [CORE-06] битые относительные ссылки") for l in lines)
+    assert any(l.startswith("✗ [TECH-006] битые относительные ссылки") for l in lines)
 
 
 def test_validator_missing_blocks(tmp_path):
@@ -188,8 +188,8 @@ def test_validator_clean_kit_and_bom_example(tmp_path):
     p.write_bytes(b"\xef\xbb\xbf{}")
     lines, ready, data = _run(src, no_validator=False)
     assert not ready
-    assert any(l.startswith("✗ [FMT-01] структурный файл") and "BOM" in l for l in lines)
-    assert any(r["criterion"] == "FMT-01" and r["check"] == "валидатор E_STRUCTURED_FILE_INVALID"
+    assert any(l.startswith("✗ [TECH-010] структурный файл") and "BOM" in l for l in lines)
+    assert any(r["criterion"] == "TECH-010" and r["check"] == "валидатор E_STRUCTURED_FILE_INVALID"
                for r in data["lines"])
 
 
@@ -206,12 +206,12 @@ def test_debts_require_reading_rule_in_readme(tmp_path):
     _w(src / "docs/srs/function/client/fun-cl-01-f1.md", _CARD.replace("см.", "использует «Карта» и «Выпуск»; см."))
     lines, ready, _ = _run(src)
     assert not ready
-    assert any(l.startswith("✗ [CORE-20] перенесённые долги: 2, из них межсервисных 1")
+    assert any(l.startswith("✗ [TECH-008] перенесённые долги: 2, из них межсервисных 1")
                and "README не объясняет" in l for l in lines), "\n".join(lines)
     _w(src / "docs/README.md", _README.replace("## Разделы\n", _DEBT_RULE + "## Разделы\n"))
     lines, ready, _ = _run(src)
     assert ready, "\n".join(lines)
-    assert any(l.startswith("✓ [CORE-20] перенесённые долги: 2, из них межсервисных 1") for l in lines)
+    assert any(l.startswith("✓ [TECH-008] перенесённые долги: 2, из них межсервисных 1") for l in lines)
 
 
 def test_no_debts_no_line(tmp_path):
@@ -225,11 +225,13 @@ def test_table_format_grouped_with_legend(tmp_path):
     rows = [l for l in lines[2:] if l.startswith("|")]
     statuses = [r.split("|")[1].strip()[0] for r in rows]
     assert statuses == sorted(statuses, key={"✗": 0, "⚠": 1, "i": 2, "✓": 3}.get)
-    assert rows[0].startswith("| ✗ блокер | CORE-20 | открытые вопросы |")
+    assert rows[0].startswith("| ✗ блокер | TECH-008 | открытые вопросы |")
     assert any(l.startswith("ИТОГ: NOT READY") for l in lines)
-    assert lines[-1].startswith("Критерии — чек-лист DoR") and "TRF-01…05 —" in lines[-1]
+    assert lines[-1].startswith("Критерии — коды действующего списка платформы: Критерии готовности "
+                                "документации сервиса, версия 1.0 от 25.11.2026, "
+                                "dor/readiness-criteria.md.")
     assert data["lines"][0]["check"] == "комплект в целевой раскладке"
-    assert data["lines"][0]["criterion"] == "TRF-01" and data["lines"][1]["criterion"] == "TRF-02"
+    assert data["lines"][0]["criterion"] == "TECH-026" and data["lines"][1]["criterion"] == "TECH-027"
 
 
 def test_report_file(tmp_path):
@@ -264,7 +266,7 @@ def test_oq_translated_to_debt_not_blocker(tmp_path):
     _w(src / "docs/README.md", _README.replace("## Разделы\n", "### Долги по ссылкам\n\nправило\n\n## Разделы\n"))
     lines, ready, data = _run(src)
     assert ready, "\n".join(lines)
-    assert any(l.startswith("i [CORE-20] переведены в долги матрицы: 1 (OQ-002)") for l in lines)
+    assert any(l.startswith("i [TECH-008] переведены в долги матрицы: 1 (OQ-002)") for l in lines)
     assert data["debts"][0]["oq"] == "OQ-002" and data["debts"][0]["owner"] == "аналитик сервиса"
 
 
@@ -280,8 +282,8 @@ def test_oq_translated_to_issue_debt_with_fields(tmp_path):
     _w(src / "docs/README.md", _README.replace("## Разделы\n", _DEBT_RULE + "## Разделы\n"))
     lines, ready, data = _run(src)
     assert ready, "\n".join(lines)
-    assert any(l.startswith("i [CORE-20] переведены в долги матрицы: 1 (OQ-002)") for l in lines)
-    assert any(l.startswith("✓ [CORE-20] перенесённые долги: 1, из них межсервисных 0, без отсутствующей цели 1")
+    assert any(l.startswith("i [TECH-008] переведены в долги матрицы: 1 (OQ-002)") for l in lines)
+    assert any(l.startswith("✓ [TECH-008] перенесённые долги: 1, из них межсервисных 0, без отсутствующей цели 1")
                for l in lines), "\n".join(lines)
     d = data["debts"][0]
     assert d["kind"] == "открытый вопрос" and d["owner"] == "аналитик сервиса X"
@@ -296,7 +298,7 @@ def test_oq_issue_debt_incomplete_blocks(tmp_path):
     _w(src / "docs/README.md", _README.replace("## Разделы\n", _DEBT_RULE + "## Разделы\n"))
     lines, ready, _ = _run(src)
     assert not ready
-    bad = [l for l in lines if l.startswith("✗ [CORE-20] строки долга из вопроса неполны")]
+    bad = [l for l in lines if l.startswith("✗ [TECH-008] строки долга из вопроса неполны")]
     assert bad and "OQ-002 — нет полей ограничение, закрытие" in bad[0], "\n".join(lines)
     assert not any("открытые вопросы без долга" in l for l in lines)
 
@@ -346,10 +348,10 @@ def test_docs_repo_mode_detected_and_checked_in_place(tmp_path):
     assert ready, "\n".join(lines)
     assert data["docs_repo"] is True
     assert any(l.startswith("i [РЕЖИМ] репозиторий документации") for l in lines)
-    assert any(l.startswith("✓ [TRF-01] комплект в корне репозитория документации: 5 файлов") for l in lines)
-    assert any(l.startswith("✓ [CORE-04] CODEOWNERS в репозитории документации есть и непустой") for l in lines)
-    assert any(l.startswith("✓ [SDLC-07] gpb-manifest.json разбирается; поля: name, owner") for l in lines)
-    assert any(l.startswith("i [CORE-20] режим репозитория документации: журнал") for l in lines)
+    assert any(l.startswith("✓ [TECH-026] комплект в корне репозитория документации: 5 файлов") for l in lines)
+    assert any(l.startswith("✓ [TECH-021] CODEOWNERS в репозитории документации есть и непустой") for l in lines)
+    assert any(l.startswith("✓ [TECH-022] gpb-manifest.json разбирается; поля: name, owner") for l in lines)
+    assert any(l.startswith("i [TECH-008] режим репозитория документации: журнал") for l in lines)
     assert not any("журнал open-questions.md не найден" in l for l in lines)
     assert not any("запустите гейт с --out" in l for l in lines)
 
@@ -361,23 +363,23 @@ def test_docs_repo_dot_dirs_not_staged(tmp_path):
     _w(repo / '.claude/skills/change/SKILL.md', '---' + chr(10) + 'name: change' + chr(10) + 'description: x' + chr(10) + '---' + chr(10))
     lines, ready, _ = _run(repo)
     assert ready, chr(10).join(lines)
-    assert any(l.startswith('✓ [TRF-01] комплект в корне репозитория документации: 5 файлов') for l in lines)
+    assert any(l.startswith('✓ [TECH-026] комплект в корне репозитория документации: 5 файлов') for l in lines)
 
 
 def test_docs_repo_mode_missing_codeowners_blocks(tmp_path):
     repo = make_docs_repo(tmp_path, codeowners=False)
     lines, ready, _ = _run(repo)
     assert not ready
-    assert any(l.startswith("✗ [CORE-04] CODEOWNERS в") and "отсутствует или пуст" in l for l in lines)
+    assert any(l.startswith("✗ [TECH-021] CODEOWNERS в") and "отсутствует или пуст" in l for l in lines)
 
 
 def test_docs_repo_mode_service_files_block_and_out_refused(tmp_path):
-    # служебный файл миграции в корне целевого репозитория — блокер TRF-02; --out отклоняется
+    # служебный файл миграции в корне целевого репозитория — блокер TECH-027; --out отклоняется
     repo = make_docs_repo(tmp_path)
     _w(repo / "open-questions.md", _OQ_CLOSED)
     lines, ready, _ = _run(repo)
     assert not ready
-    assert any(l.startswith("✗ [TRF-02] служебные файлы миграции лежат в репозитории документации: "
+    assert any(l.startswith("✗ [TECH-027] служебные файлы миграции лежат в репозитории документации: "
                             "open-questions.md") for l in lines), "\n".join(lines)
     out = tmp_path / "out"; out.mkdir()
     lines, ready, _ = _run(repo, out=out)
@@ -392,8 +394,8 @@ def test_docs_repo_mode_explicit_dot_and_src_mode_unchanged(tmp_path):
     src = make_src(tmp_path)
     lines, ready, data = _run(src)
     assert ready and data["docs_repo"] is False
-    assert any(l.startswith("✓ [TRF-01] собран в корне без обёртки docs/") for l in lines)
-    assert any(l.startswith("i [SDLC-07] CODEOWNERS и gpb-manifest.json проверяются в репозитории назначения")
+    assert any(l.startswith("✓ [TECH-026] собран в корне без обёртки docs/") for l in lines)
+    assert any(l.startswith("i [TECH-021, TECH-022] CODEOWNERS и gpb-manifest.json проверяются в репозитории назначения")
                for l in lines)
 
 
@@ -408,16 +410,16 @@ def test_docs_repo_mode_report_header(tmp_path):
 
 
 def test_docs_repo_tasks_dir_declared_and_not_a_catalog(tmp_path):
-    # tasks/ в целевом репозитории: не каталог карточек без README (SDLC-08),
-    # тип task объявлен абзацем README («tasks/») — TRF-04 i «объявлены»
+    # tasks/ в целевом репозитории: не каталог карточек без README (TECH-024),
+    # тип task объявлен абзацем README («tasks/») — TECH-029 i «объявлены»
     repo = make_docs_repo(tmp_path)
     _w(repo / "tasks/ECO-1.md", "---\ntype: task\ntask: ECO-1\nservice: X\n---\n\n# ECO-1\n\n> цитата\n")
     _w(repo / "README.md", _README.replace("## Разделы\n",
                                          "Каталог `tasks/` — постановки задач (`type: task`).\n\n## Разделы\n"))
     lines, ready, _ = _run(repo)
     assert ready, "\n".join(lines)
-    assert not any("SDLC-08" in l and "tasks" in l for l in lines)
-    assert any(l.startswith("i [TRF-04] типы вне закрытого набора платформы: task ×1 — объявлены") for l in lines)
+    assert not any("TECH-024" in l and "tasks" in l for l in lines)
+    assert any(l.startswith("i [TECH-029] типы вне закрытого набора платформы: task ×1 — объявлены") for l in lines)
     assert any(l.startswith("i [ПРИБОР]") or True for l in lines)
 
 
@@ -428,10 +430,10 @@ def test_types_outside_platform_set_listed(tmp_path):
     _w(src / "docs/traceability-matrix.md", _MATRIX.replace("| VIS-001 |", "| INTC-000 | Р | `srs/internal-contract/README.md` |\n| INTC-001 | М | `srs/internal-contract/intc-001.md` |\n| VIS-001 |"))
     _w(src / "docs/README.md", _README.replace("| **FUN** | Функция |", "| **FUN** | Функция |\n| **INTC** | Метод |"))
     lines, ready, _ = _run(src)
-    assert any(l.startswith("i [TRF-04] типы вне закрытого набора платформы: internal-contract ×2 — объявлены в README") for l in lines), "\n".join(lines)
-    # пустой раздел API при карточке метода без причины в шапке — ✗ SDLC-04 (П4, 2026-11-19);
+    assert any(l.startswith("i [TECH-029] типы вне закрытого набора платформы: internal-contract ×2 — объявлены в README") for l in lines), "\n".join(lines)
+    # пустой раздел API при карточке метода без причины в шапке — ✗ TECH-018 (П4, 2026-11-19);
     # README-реестр методов не считается
-    assert any(l.startswith("✗ [SDLC-04] раздел пуст, а в комплекте карточек собственных методов "
+    assert any(l.startswith("✗ [TECH-018] раздел пуст, а в комплекте карточек собственных методов "
                             "(internal-contract) 1: INTC-001 —") for l in lines), "\n".join(lines)
 
 
@@ -440,14 +442,14 @@ def test_txt_example_that_parses_is_warned(tmp_path):
     _w(src / "docs/srs/function/client/examples/r.txt", '{"a": 1}')
     _w(src / "docs/srs/function/client/examples/frag.txt", '{"a": 1,')
     lines, _, _ = _run(src)
-    hits = [l for l in lines if l.startswith("⚠ [FMT-01] пример помечен фрагментом")]
+    hits = [l for l in lines if l.startswith("⚠ [TECH-010] пример помечен фрагментом")]
     assert len(hits) == 1 and "examples/r.txt" in hits[0] and "frag.txt" not in hits[0]
 
 
-# FMT-01 и selfcheck разбирают примеры одинаково строго (КК гейт 5.4, intc-001/005, 2026-11-01)
+# TECH-010 и selfcheck разбирают примеры одинаково строго (КК гейт 5.4, intc-001/005, 2026-11-01)
 
 def _fmt(lines):
-    return [l for l in lines if "[FMT-01]" in l]
+    return [l for l in lines if "[TECH-010]" in l]
 
 
 def test_txt_json_with_trailing_comma_not_warned(tmp_path):
@@ -467,7 +469,7 @@ def test_txt_valid_xml_warned_prose_not(tmp_path):
     _w(src / "docs/srs/function/client/examples/r.txt", "<a><b/></a>")
     _w(src / "docs/srs/function/client/examples/note.txt", "Обычный текст: значение, ещё значение")
     lines, _, _ = _run(src)
-    hits = [l for l in lines if l.startswith("⚠ [FMT-01] пример помечен фрагментом")]
+    hits = [l for l in lines if l.startswith("⚠ [TECH-010] пример помечен фрагментом")]
     assert len(hits) == 1 and "examples/r.txt" in hits[0] and "note.txt" not in hits[0], hits
 
 
@@ -479,7 +481,7 @@ def test_json_with_trailing_comma_is_examples_warning(tmp_path):
     assert ready, "\n".join(lines)
     fmt = _fmt(lines)
     # один вердикт на файл: строка selfcheck класса «примеры», сторож .txt молчит
-    assert len(fmt) == 1 and fmt[0].startswith("⚠ [FMT-01] примеры: структурный файл "
+    assert len(fmt) == 1 and fmt[0].startswith("⚠ [TECH-010] примеры: структурный файл "
                                                "srs/function/client/examples/r.json не разбирается"), fmt
 
 
@@ -497,7 +499,7 @@ def test_empty_sidecar_is_fmt01_defect(tmp_path):
     _w(src / "docs/srs/function/client/examples/r.txt", "  \n")
     lines, ready, _ = _run(src)
     assert not ready
-    assert any(l.startswith("✗ [FMT-01] sidecar srs/function/client/examples/r.txt пуст") for l in lines), \
+    assert any(l.startswith("✗ [TECH-010] sidecar srs/function/client/examples/r.txt пуст") for l in lines), \
         "\n".join(lines)
 
 
@@ -506,27 +508,27 @@ def test_catalog_without_readme_warned(tmp_path):
     _w(src / "docs/srs/data-model/e1.md", "---\nid: ENT-001\ntype: data-model\nservice: X\n---\n# С\n")
     _w(src / "docs/traceability-matrix.md", _MATRIX.replace("| VIS-001 |", "| ENT-001 | С | `srs/data-model/e1.md` |\n| VIS-001 |"))
     lines, _, _ = _run(src)
-    assert any(l.startswith("⚠ [SDLC-08] каталоги с карточками без README-реестра: 2 (srs/data-model, srs/function/client)") for l in lines), "\n".join(lines)
+    assert any(l.startswith("⚠ [TECH-024] каталоги с карточками без README-реестра: 2 (srs/data-model, srs/function/client)") for l in lines), "\n".join(lines)
 
 
 def test_external_links_listed(tmp_path):
     src = make_src(tmp_path)
     _w(src / "docs/srs/function/client/fun-cl-01-f1.md", _CARD.replace("см.", "[рег](https://cbr.ru/x) [рег2](https://cbr.ru/y) см."))
     lines, _, _ = _run(src)
-    assert any(l.startswith("i [CORE-09] внешних ссылок 2: cbr.ru ×2") for l in lines)
+    assert any(l.startswith("i [TECH-006] внешних ссылок 2: cbr.ru ×2") for l in lines)
 
 
 def test_out_target_without_codeowners_blocks(tmp_path):
     out = tmp_path / "docs-x"
     out.mkdir()
     lines, ready, _ = _run(make_src(tmp_path), out=out)
-    assert not ready and any(l.startswith("✗ [CORE-04] CODEOWNERS") for l in lines)
-    assert any(l.startswith("⚠ [SDLC-07] gpb-manifest.json") for l in lines)
+    assert not ready and any(l.startswith("✗ [TECH-021] CODEOWNERS") for l in lines)
+    assert any(l.startswith("⚠ [TECH-022] gpb-manifest.json") for l in lines)
 
 
 def test_without_out_target_checks_are_informational(tmp_path):
     lines, ready, _ = _run(make_src(tmp_path))
-    assert ready and any(l.startswith("i [SDLC-07] CODEOWNERS и gpb-manifest.json проверяются") for l in lines)
+    assert ready and any(l.startswith("i [TECH-021, TECH-022] CODEOWNERS и gpb-manifest.json проверяются") for l in lines)
 
 
 def test_report_sections(tmp_path):
@@ -537,23 +539,23 @@ def test_report_sections(tmp_path):
     txt = rep.read_text(encoding="utf-8")
     assert "Вид допуска: **техническое подключение сервиса**" in txt
     assert "## Реестр долгов" in txt and "Долгов в матрице нет." in txt
-    assert "## Ручная часть протокола до подключения" in txt and "**CORE-01, CORE-02**" in txt
-    assert "Критерии раздела 1 без автоматической проверки" in txt and "**SDLC-03**" in txt
+    assert "## Ручная часть протокола до подключения" in txt and "**AN-001**" in txt
+    assert "Критерии раздела 1 без автоматической проверки" in txt and "**TECH-015, TECH-016, TECH-017**" in txt
 
 
 def test_out_target_with_tasks_dir_blocks_transfer(tmp_path):
     # сторож forward (Д-43): в репозитории назначения есть tasks/ — развитие по
-    # постановкам начато, повторный перенос поверх запрещён: ✗ TRF-02, копирования нет
+    # постановкам начато, повторный перенос поверх запрещён: ✗ TECH-027, копирования нет
     out = _target(tmp_path)
     _w(out / "tasks/ECO-1.md", "---\ntype: task\ntask: ECO-1\n---\n\n# ECO-1\n")
     lines, ready, data = _run(make_src(tmp_path), out=out)
     assert not ready and data["verdict"] == "NOT READY"
-    assert any(l.startswith("✗ [TRF-02] в репозитории назначения есть каталог tasks/") for l in lines)
+    assert any(l.startswith("✗ [TECH-027] в репозитории назначения есть каталог tasks/") for l in lines)
     assert any("повторный перенос поверх запрещён" in l for l in lines)
     assert any(l.startswith("✗ --out пропущен") for l in lines)
     assert not (out / "traceability-matrix.md").exists()
     # прочие проверки назначения выполнены как прежде
-    assert any(l.startswith("✓ [CORE-04] CODEOWNERS в репозитории назначения") for l in lines)
+    assert any(l.startswith("✓ [TECH-021] CODEOWNERS в репозитории назначения") for l in lines)
 
 
 def test_out_target_without_tasks_dir_unchanged(tmp_path):
@@ -562,7 +564,7 @@ def test_out_target_without_tasks_dir_unchanged(tmp_path):
     _w(out / "tasks", "не каталог\n")
     lines, ready, _ = _run(git_commit(make_src(tmp_path)), out=out)
     assert ready, "\n".join(lines)
-    assert not any("TRF-02" in l and "tasks/" in l for l in lines)
+    assert not any("TECH-027" in l and "tasks/" in l for l in lines)
     assert (out / "traceability-matrix.md").is_file()
 
 
@@ -603,7 +605,7 @@ def test_shared_repo_journal_found_near_sources(tmp_path):
     lines, ready, _ = _run(src, docs_name="output/svc",
                            sources=src / "sources/svc/confluence")
     assert not ready
-    assert any(l.startswith("✗ [CORE-20] открытые вопросы без долга в матрице: 1 (OQ-002")
+    assert any(l.startswith("✗ [TECH-008] открытые вопросы без долга в матрице: 1 (OQ-002")
                for l in lines), lines
     assert not any("журнал open-questions.md не найден" in l for l in lines)
 
@@ -613,7 +615,7 @@ def test_shared_repo_journal_found_by_kit_name_without_sources(tmp_path):
     src = _make_shared_src(tmp_path, _OQ_CLOSED)
     lines, ready, _ = _run(src, docs_name="output/svc")
     assert not any("журнал open-questions.md не найден" in l for l in lines), lines
-    assert any("[CORE-20] открытых вопросов без долга нет" in l for l in lines)
+    assert any("[TECH-008] открытых вопросов без долга нет" in l for l in lines)
 
 
 def test_journal_missing_in_working_repo_is_blocker(tmp_path):
@@ -621,7 +623,7 @@ def test_journal_missing_in_working_repo_is_blocker(tmp_path):
     src = _make_shared_src(tmp_path, "")
     lines, ready, _ = _run(src, docs_name="output/svc")
     assert not ready
-    bad = [l for l in lines if l.startswith("✗ [CORE-20] журнал open-questions.md не найден")]
+    bad = [l for l in lines if l.startswith("✗ [TECH-008] журнал open-questions.md не найден")]
     assert bad and "--questions" in bad[0] and "sources/svc/open-questions.md" in bad[0], lines
 
 
@@ -631,7 +633,7 @@ def test_explicit_questions_path(tmp_path):
     lines, ready, _ = _run(src, docs_name="output/svc",
                            questions=tmp_path / "elsewhere/oq.md")
     assert not ready
-    assert any(l.startswith("✗ [CORE-20] открытые вопросы без долга в матрице: 1 (OQ-002")
+    assert any(l.startswith("✗ [TECH-008] открытые вопросы без долга в матрице: 1 (OQ-002")
                for l in lines), lines
 
 
@@ -645,7 +647,7 @@ def test_unrecognized_debt_row_blocks_transfer(tmp_path):
     _w(src / "docs/README.md", _README.replace("## Разделы\n", _DEBT_RULE + "## Разделы\n"))
     lines, ready, _ = _run(src)
     assert not ready
-    assert any(l.startswith("✗ [CORE-20] строк раздела «Долги по ссылкам» не распознано: 1")
+    assert any(l.startswith("✗ [TECH-008] строк раздела «Долги по ссылкам» не распознано: 1")
                for l in lines), "\n".join(lines)
 
 
@@ -656,7 +658,7 @@ def test_nonstandard_debts_heading_blocks_transfer(tmp_path):
     _w(src / "docs/README.md", _README.replace("## Разделы\n", _DEBT_RULE + "## Разделы\n"))
     lines, ready, _ = _run(src)
     assert not ready
-    assert any(l.startswith("✗ [CORE-20] раздел долгов назван «Долги ссылок»") for l in lines), "\n".join(lines)
+    assert any(l.startswith("✗ [TECH-008] раздел долгов назван «Долги ссылок»") for l in lines), "\n".join(lines)
 
 
 
@@ -694,7 +696,7 @@ def test_multi_kit_root_rule_for_kit_dir_passes(tmp_path):
     kit = make_multi_repo(tmp_path, _ROOT_CO, git="init")
     lines, ready, _ = _run(kit)
     assert ready, "\n".join(lines)
-    assert any(l.startswith("✓ [CORE-04] CODEOWNERS в репозитории документации (CODEOWNERS корня "
+    assert any(l.startswith("✓ [TECH-021] CODEOWNERS в репозитории документации (CODEOWNERS корня "
                             "репозитория): комплект branches покрыт правилом «/branches/» — "
                             "@atrushin @eshefer") for l in lines)
     assert not any("GitLab не читает" in l for l in lines)
@@ -705,7 +707,7 @@ def test_multi_kit_default_rule_only_warns(tmp_path):
     kit = make_multi_repo(tmp_path, "[Default][1]\n* @eshefer\n\n[Analytics][1]\n/countries/ @a\n")
     lines, ready, _ = _run(kit)
     assert ready, "\n".join(lines)
-    assert any(l.startswith("⚠ [CORE-04] владельцы комплекта branches назначены только правилом по "
+    assert any(l.startswith("⚠ [TECH-021] владельцы комплекта branches назначены только правилом по "
                             "умолчанию «* @eshefer» [Default] — добавить строку для каталога комплекта "
                             "«/branches/»") for l in lines)
 
@@ -715,7 +717,7 @@ def test_multi_kit_only_dead_kit_codeowners_blocks(tmp_path):
     kit = make_multi_repo(tmp_path, None, kit_co=True)
     lines, ready, _ = _run(kit)
     assert not ready
-    co = [l for l in lines if l.startswith("✗ [CORE-04]")]
+    co = [l for l in lines if l.startswith("✗ [TECH-021]")]
     assert co and "CODEOWNERS нет ни в одном месте, где его читает GitLab" in co[0]
     assert ".gitlab" in co[0] and "branches/CODEOWNERS GitLab не читает и не засчитывается" in co[0]
 
@@ -725,7 +727,7 @@ def test_multi_kit_gitlab_dir_codeowners_counts(tmp_path):
     kit = make_multi_repo(tmp_path, "branches/** @x\n", place=".gitlab/CODEOWNERS")
     lines, ready, _ = _run(kit)
     assert ready, "\n".join(lines)
-    assert any(l.startswith("✓ [CORE-04]") and "(.gitlab/CODEOWNERS корня репозитория)" in l
+    assert any(l.startswith("✓ [TECH-021]") and "(.gitlab/CODEOWNERS корня репозитория)" in l
                and "«branches/**» — @x" in l for l in lines)
 
 
@@ -734,8 +736,8 @@ def test_multi_kit_root_and_dead_kit_file_info(tmp_path):
     kit = make_multi_repo(tmp_path, _ROOT_CO, kit_co=True)
     lines, ready, _ = _run(kit)
     assert ready, "\n".join(lines)
-    assert any(l.startswith("✓ [CORE-04]") for l in lines)
-    assert any(l.startswith("i [CORE-04] branches/CODEOWNERS GitLab не читает") and "можно удалить" in l
+    assert any(l.startswith("✓ [TECH-021]") for l in lines)
+    assert any(l.startswith("i [TECH-021] branches/CODEOWNERS GitLab не читает") and "можно удалить" in l
                for l in lines)
 
 
@@ -744,9 +746,9 @@ def test_multi_kit_manifest_of_kit_is_info_root_printed(tmp_path):
     kit = make_multi_repo(tmp_path, _ROOT_CO, kit_manifest=True)
     lines, ready, _ = _run(kit)
     assert ready, "\n".join(lines)
-    assert any(l == "i [SDLC-07] манифест комплекта branches/gpb-manifest.json: name=branches, "
+    assert any(l == "i [TECH-022] манифест комплекта branches/gpb-manifest.json: name=branches, "
                     "title=Филиалы" for l in lines)
-    assert any(l.startswith("✓ [SDLC-07] gpb-manifest.json разбирается; поля: name, title") for l in lines)
+    assert any(l.startswith("✓ [TECH-022] gpb-manifest.json разбирается; поля: name, title") for l in lines)
 
 
 def test_multi_kit_without_git_falls_back_to_src(tmp_path):
@@ -754,7 +756,7 @@ def test_multi_kit_without_git_falls_back_to_src(tmp_path):
     kit = make_multi_repo(tmp_path, _ROOT_CO, git="none")
     lines, ready, _ = _run(kit)
     assert not ready
-    assert any(l.startswith(f"✗ [CORE-04] CODEOWNERS в {kit} отсутствует или пуст") for l in lines)
+    assert any(l.startswith(f"✗ [TECH-021] CODEOWNERS в {kit} отсутствует или пуст") for l in lines)
     assert not any("манифест комплекта" in l for l in lines)
 
 
@@ -765,7 +767,7 @@ def test_multi_kit_domain_root_wins_without_git(tmp_path):
                                  "| branches | нет | Филиалы | [README](branches/README.md) |\n")
     lines, ready, _ = _run(kit)
     assert ready, "\n".join(lines)
-    assert any(l.startswith("✓ [CORE-04]") and "«/branches/»" in l for l in lines)
+    assert any(l.startswith("✓ [TECH-021]") and "«/branches/»" in l for l in lines)
 
 
 def test_co_covers_patterns():

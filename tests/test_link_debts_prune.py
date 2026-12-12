@@ -171,7 +171,7 @@ def _gate_core20(tmp_path, rows):
         "# Журнал\n\n## OQ-004 — 2026-11-01 — длина\n\n- Статус: открыт\n", encoding="utf-8")
     g = tg.Gate()
     tg.check_transfer_conditions(g, tmp_path, docs, docs)
-    return [(m, t) for m, c, _k, t in g.lines if c == "CORE-20" and "без долга" in t]
+    return [(m, t) for m, c, _k, t in g.lines if c == "TECH-008" and "без долга" in t]
 
 
 def test_gate_open_question_whose_debt_closed_is_blocker_before_and_after_prune(tmp_path):

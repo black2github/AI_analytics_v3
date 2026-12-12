@@ -43,9 +43,9 @@ def test_order_only_is_warning_and_ready(tmp_path):
         "## Покрытие: API", _REG_SEC + "## Покрытие: API"))
     lines, ready, _ = _run(src)
     assert ready, "\n".join(lines)
-    assert _has(lines, "⚠ [SDLC-04] порядок разделов не по шаблону: Покрытие: функции")
-    assert _has(lines, "✓ [SDLC-09] «Реестр ID» совпадает с документами")
-    assert _has(lines, "✓ [SDLC-04] «Покрытие: функции → артефакты» совпадает")
+    assert _has(lines, "⚠ [TECH-018] порядок разделов не по шаблону: Покрытие: функции")
+    assert _has(lines, "✓ [TECH-025] «Реестр ID» совпадает с документами")
+    assert _has(lines, "✓ [TECH-018] «Покрытие: функции → артефакты» совпадает")
 
 
 def test_order_only_still_compares_sections(tmp_path):
@@ -54,7 +54,7 @@ def test_order_only_still_compares_sections(tmp_path):
     src = make_src(tmp_path, matrix=m.replace("| GLO-001 | Г | `glossary.md` |\n", ""))
     lines, ready, _ = _run(src)
     assert not ready
-    assert _has(lines, "✗ [SDLC-09] «Реестр ID» расходится с документами: нет строки для ID из "
+    assert _has(lines, "✗ [TECH-025] «Реестр ID» расходится с документами: нет строки для ID из "
                        "документов ×1 (GLO-001)"), "\n".join(lines)
 
 
@@ -63,14 +63,14 @@ def test_section_outside_template_blocks(tmp_path):
                                                     "## Фича-флаги\n\nтекст\n\n## Источники миграции"))
     lines, ready, _ = _run(src)
     assert not ready
-    hit = [l for l in lines if l.startswith("✗ [SDLC-04] структура матрицы не по шаблону ×1")]
+    hit = [l for l in lines if l.startswith("✗ [TECH-018] структура матрицы не по шаблону ×1")]
     assert hit and "раздел вне шаблона: «Фича-флаги»" in hit[0] and "## Приложение" in hit[0], lines
 
 
 def test_missing_section_blocks(tmp_path):
     m = _MATRIX[:_MATRIX.index("\n## Долги по ссылкам")]
     lines, ready, _ = _run(make_src(tmp_path, matrix=m))
-    assert not ready and _has(lines, "✗ [SDLC-04] структура матрицы не по шаблону ×1: нет раздела "
+    assert not ready and _has(lines, "✗ [TECH-018] структура матрицы не по шаблону ×1: нет раздела "
                                      "«Долги по ссылкам»")
 
 
@@ -127,15 +127,15 @@ def test_registry_mention_only_is_warning(tmp_path):
        (src / "docs/srs/function/client/fun-cl-01-f1.md").read_text(encoding="utf-8")
        + "\nСм. также FUN-CL-09 в тексте\n")
     lines, ready, _ = _run(src)
-    assert _has(lines, "⚠ [SDLC-09] «Реестр ID»: ID только упоминается в тексте"), "\n".join(lines)
-    assert not _has(lines, "✗ [SDLC-09] «Реестр ID»")
+    assert _has(lines, "⚠ [TECH-025] «Реестр ID»: ID только упоминается в тексте"), "\n".join(lines)
+    assert not _has(lines, "✗ [TECH-025] «Реестр ID»")
 
 
 def test_registry_stale_row_blocks(tmp_path):
     src = make_src(tmp_path, matrix=_MATRIX.replace(
         "| VIS-001 |", "| FUN-CL-09 | Удалённая | `srs/function/client/fun-cl-09.md` |\n| VIS-001 |"))
     lines, ready, _ = _run(src)
-    assert not ready and _has(lines, "✗ [SDLC-09] «Реестр ID» расходится с документами: строка без "
+    assert not ready and _has(lines, "✗ [TECH-025] «Реестр ID» расходится с документами: строка без "
                                      "документа"), "\n".join(lines)
 
 
@@ -146,16 +146,16 @@ def test_registry_row_of_migration_journal_is_warning(tmp_path):
         "| VIS-001 |", "| OQ-001 | Вопрос | `srs/open-questions.md` |\n| VIS-001 |"))
     _w(src / "docs/srs/open-questions.md", "# Открытые вопросы\n\n## OQ-001. Вопрос\n\nТекст.\n")
     lines, ready, _ = _run(src)
-    assert _has(lines, "⚠ [SDLC-09] «Реестр ID»: строка служебного файла миграции — --write "
+    assert _has(lines, "⚠ [TECH-025] «Реестр ID»: строка служебного файла миграции — --write "
                        "снимет ×1 (OQ-001)"), "\n".join(lines)
-    assert not _has(lines, "✗ [SDLC-09]"), "\n".join(lines)
+    assert not _has(lines, "✗ [TECH-025]"), "\n".join(lines)
 
 
 def test_migration_journal_ids_not_required_in_registry(tmp_path):
     src = make_src(tmp_path)
     _w(src / "docs/srs/open-questions.md", "# Открытые вопросы\n\n## OQ-001. Вопрос\n\nТекст.\n")
     lines, ready, _ = _run(src)
-    assert not _has(lines, "✗ [SDLC-09]") and not _has(lines, "⚠ [SDLC-09]"), "\n".join(lines)
+    assert not _has(lines, "✗ [TECH-025]") and not _has(lines, "⚠ [TECH-025]"), "\n".join(lines)
 
 
 # ---------------------------------------------------------------- П3
@@ -168,7 +168,7 @@ def test_coverage_missing_link_blocks_with_write_command(tmp_path):
        (src / "docs/srs/function/client/fun-cl-01-f1.md").read_text(encoding="utf-8")
        + "\nПишет [ENT-001](../../data-model/e1.md).\n")
     lines, ready, _ = _run(src)
-    hit = [l for l in lines if l.startswith("✗ [SDLC-04] «Покрытие: функции → артефакты» расходится")]
+    hit = [l for l in lines if l.startswith("✗ [TECH-018] «Покрытие: функции → артефакты» расходится")]
     assert not ready and hit, "\n".join(lines)
     assert "нет связи из документов ×1 (FUN-CL-01 «Данные»: нет ENT-001)" in hit[0], hit
     assert "matrix_sync.py --docs" in hit[0] and "--write" in hit[0]
@@ -182,8 +182,8 @@ def test_coverage_missing_template_column_blocks(tmp_path):
          .replace("| FUN-CL-01 | Ф | — | — | — | — | — | — |", "| FUN-CL-01 | Ф | — | — | — | — | — |"))
     lines, ready, _ = _run(make_src(tmp_path, matrix=m))
     assert not ready
-    assert not _has(lines, "✗ [SDLC-04] структура матрицы"), "\n".join(lines)
-    assert _has(lines, "✗ [SDLC-04] «Покрытие: функции → артефакты» расходится с документами: нет "
+    assert not _has(lines, "✗ [TECH-018] структура матрицы"), "\n".join(lines)
+    assert _has(lines, "✗ [TECH-018] «Покрытие: функции → артефакты» расходится с документами: нет "
                        "колонки «Уведомления»"), "\n".join(lines)
 
 
@@ -195,7 +195,7 @@ def test_sources_discrepancy_is_warning(tmp_path):
                  encoding="utf-8")
     lines, ready, _ = _run(src)
     assert ready, "\n".join(lines)
-    assert _has(lines, "⚠ [SDLC-04] «Источники миграции» расходится с документами: нет строки "
+    assert _has(lines, "⚠ [TECH-018] «Источники миграции» расходится с документами: нет строки "
                        "страницы ×1 (2166860001)"), "\n".join(lines)
 
 
@@ -203,9 +203,9 @@ def test_after_step_matrix_lines_are_warnings(tmp_path):
     m = _MATRIX.replace("## Источники миграции", "## Фича-флаги\n\nтекст\n\n## Источники миграции")
     src = make_src(tmp_path, matrix=m.replace("| GLO-001 | Г | `glossary.md` |\n", ""))
     lines, ready, _ = _run(src, after_step=True)
-    assert _has(lines, "⚠ [SDLC-04] структура матрицы не по шаблону"), "\n".join(lines)
-    assert _has(lines, "⚠ [SDLC-09] «Реестр ID» расходится")
-    assert not any(l.startswith("✗ [SDLC-0") for l in lines), "\n".join(lines)
+    assert _has(lines, "⚠ [TECH-018] структура матрицы не по шаблону"), "\n".join(lines)
+    assert _has(lines, "⚠ [TECH-025] «Реестр ID» расходится")
+    assert not any(l.startswith(("✗ [TECH-018]", "✗ [TECH-025]")) for l in lines), "\n".join(lines)
 
 
 # ---------------------------------------------------------------- П4–П5
@@ -218,33 +218,33 @@ def _with_intc(tmp_path: Path, api: str = _API_SEC) -> Path:
 
 def test_empty_api_without_methods_passes(tmp_path):
     lines, _r, _d = _run(make_src(tmp_path))
-    assert _has(lines, "✓ [SDLC-04] раздел пуст — собственных методов нет")
+    assert _has(lines, "✓ [TECH-018] раздел пуст — собственных методов нет")
 
 
 def test_empty_api_with_methods_blocks(tmp_path):
     lines, ready, _ = _run(_with_intc(tmp_path))
-    assert not ready and _has(lines, "✗ [SDLC-04] раздел пуст, а в комплекте карточек собственных "
+    assert not ready and _has(lines, "✗ [TECH-018] раздел пуст, а в комплекте карточек собственных "
                                      "методов (internal-contract) 1: INTC-001")
 
 
 def test_empty_api_with_reason_in_header_passes(tmp_path):
     api = _API_SEC.replace("\n\n|", "\n\nОпераций нет: методы описаны карточками до API First.\n\n|", 1)
     lines, ready, _ = _run(_with_intc(tmp_path, api))
-    assert _has(lines, "✓ [SDLC-04] раздел пуст, причина записана в шапке раздела: «Операций нет: "
+    assert _has(lines, "✓ [TECH-018] раздел пуст, причина записана в шапке раздела: «Операций нет: "
                        "методы описаны карточками до API First.»"), "\n".join(lines)
 
 
 def test_unnamed_method_card_blocks(tmp_path):
     api = _API_SEC.replace("| --- | --- |\n", "| --- | --- |\n| POST /x | FUN-CL-01 |\n")
     lines, ready, _ = _run(_with_intc(tmp_path, api))
-    assert not ready and _has(lines, "✗ [SDLC-04] операций 1; карточки собственных методов не "
+    assert not ready and _has(lines, "✗ [TECH-018] операций 1; карточки собственных методов не "
                                      "названы в разделе: 1 из 1 (INTC-001)"), "\n".join(lines)
 
 
 def test_named_method_card_in_srs_column_passes(tmp_path):
     api = _API_SEC.replace("| --- | --- |\n", "| --- | --- |\n| POST /x | INTC-001, FUN-CL-01 |\n")
     lines, ready, _ = _run(_with_intc(tmp_path, api))
-    assert _has(lines, "✓ [SDLC-04] раздел есть, операций 1; все карточки собственных методов "
+    assert _has(lines, "✓ [TECH-018] раздел есть, операций 1; все карточки собственных методов "
                        "названы (1)"), "\n".join(lines)
 
 
@@ -262,13 +262,13 @@ def test_outside_eco_part_card_not_required(tmp_path):
     _w(src / "docs/srs/rtl/internal-contract/README.md",
        "---\nid: INTC-000\ntitle: 'Р'\ntype: internal-contract\n---\n# Р\n")
     lines, _r, _d = _run(src)
-    assert _has(lines, "✓ [SDLC-04] раздел пуст — собственных методов нет; карточек части вне "
+    assert _has(lines, "✓ [TECH-018] раздел пуст — собственных методов нет; карточек части вне "
                        "контура Экосистемы 1 — в раздел не вносятся"), "\n".join(lines)
 
 
 def test_after_step_api_line_is_warning(tmp_path):
     lines, _r, _d = _run(_with_intc(tmp_path), after_step=True)
-    assert _has(lines, "⚠ [SDLC-04] раздел пуст, а в комплекте карточек собственных методов")
+    assert _has(lines, "⚠ [TECH-018] раздел пуст, а в комплекте карточек собственных методов")
 
 
 def test_selfcheck_api_line_is_warning_verdict_unchanged(tmp_path):

@@ -221,56 +221,56 @@ def test_transfer_tail_accepted_by_link_debts_parser(tmp_path):
 def test_full_warn_is_warning_and_verdict_unchanged(tmp_path):
     lines, ready, data = tg.run_gate(_src(tmp_path, FUNC_LIVE, CALL), no_validator=True)
     line = _gate_line(lines)
-    assert line.startswith("⚠ [CORE-20] долги «требуется заход» при источнике в выгрузке: А — 1, "
+    assert line.startswith("⚠ [TECH-008] долги «требуется заход» при источнике в выгрузке: А — 1, "
                            "Б (карточки вызова) — 1; с записью переноса — 0")
     assert ready and data["own_debts"]["a"] == 1 and data["own_debts"]["b"] == 1
 
 
 def test_after_step_is_info(tmp_path):
     lines, ready, _ = tg.run_gate(_src(tmp_path, FUNC_LIVE, CALL), no_validator=True, after_step=True)
-    assert _gate_line(lines).startswith("i [CORE-20]") and ready
+    assert _gate_line(lines).startswith("i [TECH-008]") and ready
 
 
 def test_block_gives_blocker_in_full_mode(tmp_path):
     lines, ready, data = tg.run_gate(_src(tmp_path, FUNC_LIVE, CALL), no_validator=True, own_debts="block")
-    assert _gate_line(lines).startswith("✗ [CORE-20]") and not ready and data["blockers"] >= 1
+    assert _gate_line(lines).startswith("✗ [TECH-008]") and not ready and data["blockers"] >= 1
 
 
 def test_block_is_info_after_step(tmp_path):
     lines, ready, _ = tg.run_gate(_src(tmp_path, FUNC_LIVE, CALL), no_validator=True, after_step=True,
                                   own_debts="block")
-    assert _gate_line(lines).startswith("i [CORE-20]") and ready
+    assert _gate_line(lines).startswith("i [TECH-008]") and ready
 
 
 def test_block_passes_rows_with_record(tmp_path):
     rows = [r.replace(" |\n", TRANSFER + " |\n") for r in (FUNC_LIVE, CALL)]
     lines, ready, _ = tg.run_gate(_src(tmp_path, *rows), no_validator=True, own_debts="block")
     line = _gate_line(lines)
-    assert line.startswith("i [CORE-20]") and "с записью переноса — 2" in line and ready
+    assert line.startswith("i [TECH-008]") and "с записью переноса — 2" in line and ready
 
 
 def test_block_stops_on_partial_record(tmp_path):
     lines, ready, _ = tg.run_gate(_src(tmp_path, CALL.replace(" |\n", "; перенос: на потом |\n")),
                                   no_validator=True, own_debts="block")
     line = _gate_line(lines)
-    assert line.startswith("✗ [CORE-20]") and "запись переноса без даты или срока — 1" in line and not ready
+    assert line.startswith("✗ [TECH-008]") and "запись переноса без даты или срока — 1" in line and not ready
 
 
 def test_block_does_not_fire_on_objective_debt(tmp_path):
     row = _debt("нет целевого артефакта function «[КК] Нет такой» — требуется заход create-function")
     lines, ready, _ = tg.run_gate(_src(tmp_path, row), no_validator=True, own_debts="block")
-    assert _gate_line(lines).startswith("✓ [CORE-20]") and ready
+    assert _gate_line(lines).startswith("✓ [TECH-008]") and ready
 
 
 def test_no_debts_is_pass(tmp_path):
     lines, ready, data = tg.run_gate(make_src(tmp_path), no_validator=True)
-    assert _gate_line(lines).startswith("✓ [CORE-20]") and ready and data["own_debts"]["total"] == 0
+    assert _gate_line(lines).startswith("✓ [TECH-008]") and ready and data["own_debts"]["total"] == 0
 
 
 def test_without_inventory_says_sign_a_not_checked(tmp_path):
     lines, ready, _ = tg.run_gate(_src(tmp_path, FUNC_LIVE, inventory=False), no_validator=True)
     line = _gate_line(lines)
-    assert line.startswith("i [CORE-20]") and "описи нет — признак А не проверялся" in line and ready
+    assert line.startswith("i [TECH-008]") and "описи нет — признак А не проверялся" in line and ready
 
 
 def test_report_lists_rows(tmp_path):
@@ -296,7 +296,7 @@ def test_cli_default_is_warn(tmp_path, monkeypatch, capsys):
     src = _src(tmp_path, FUNC_LIVE, CALL)
     monkeypatch.setattr(sys, "argv", ["transfer_gate.py", "--src", str(src), "--no-validator", "--log"])
     assert tg.main() == 0
-    assert "⚠ [CORE-20] долги «требуется заход»" in capsys.readouterr().out
+    assert "⚠ [TECH-008] долги «требуется заход»" in capsys.readouterr().out
 
 
 def test_cli_block(tmp_path, monkeypatch, capsys):
@@ -304,4 +304,4 @@ def test_cli_block(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["transfer_gate.py", "--src", str(src), "--no-validator", "--log",
                                       "--own-debts", "block"])
     assert tg.main() == 1
-    assert "✗ [CORE-20] долги «требуется заход»" in capsys.readouterr().out
+    assert "✗ [TECH-008] долги «требуется заход»" in capsys.readouterr().out

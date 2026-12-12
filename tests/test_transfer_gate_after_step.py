@@ -45,7 +45,7 @@ def test_after_step_out_rejected(tmp_path):
     out = _target(tmp_path)
     lines, ready, data = _run(make_src(tmp_path), after_step=True, out=out)
     assert not ready and not (out / "traceability-matrix.md").exists()
-    assert lines[0].startswith("✗ [TRF-01] --out не применим в режиме --after-step")
+    assert lines[0].startswith("✗ [TECH-026] --out не применим в режиме --after-step")
     assert lines[-1] == "ИТОГ: ФОРМА НЕ ПЕРЕНОСИМА" and data["verdict"] == "ФОРМА НЕ ПЕРЕНОСИМА"
 
 
@@ -53,15 +53,15 @@ def test_after_step_out_rejected(tmp_path):
 
 def test_core20_open_questions_blocker_full_info_after_step(tmp_path):
     lines, ready, _ = _run(make_src(tmp_path, oq=_OQ_OPEN))
-    assert not ready and _line(lines, "✗ [CORE-20] открытые вопросы без долга в матрице: 1")
+    assert not ready and _line(lines, "✗ [TECH-008] открытые вопросы без долга в матрице: 1")
     lines, ready, _ = _run(make_src(tmp_path / "b", oq=_OQ_OPEN), after_step=True)
     assert ready, "\n".join(lines)
-    ln = _line(lines, "i [CORE-20] открытые вопросы без долга в матрице: 1")
+    ln = _line(lines, "i [TECH-008] открытые вопросы без долга в матрице: 1")
     assert ln and ln.endswith("(проверяется полным гейтом перед переносом)")
 
 
 def test_core20_debt_reading_rule_not_downgraded(tmp_path):
-    # CORE-20 «перенесённые долги» (правило чтения в README) — форма матрицы, не журнал:
+    # TECH-008 «перенесённые долги» (правило чтения в README) — форма матрицы, не журнал:
     # остаётся ✗ и в лёгком режиме (закрытый список понижений)
     row = ("\n## 5. Долги по ссылкам\n\n| От | — | Долг |\n|---|---|---|\n"
            "| FUN-CL-01 | — | нет целевого артефакта data-model «Карта» у владельца cards — "
@@ -69,43 +69,43 @@ def test_core20_debt_reading_rule_not_downgraded(tmp_path):
     src = make_src(tmp_path, matrix=_MATRIX_BASE + row)
     _w(src / "docs/srs/function/client/fun-cl-01-f1.md", _CARD.replace("см.", "использует «Карта»; см."))
     lines, ready, _ = _run(src, after_step=True)
-    assert not ready and _line(lines, "✗ [CORE-20] перенесённые долги: 1")
+    assert not ready and _line(lines, "✗ [TECH-008] перенесённые долги: 1")
 
 
 def test_sdlc05_warn_full_info_after_step(tmp_path):
     src = make_src(tmp_path)
     (src / "docs/glossary.md").unlink()
     lines, _r, _d = _run(src)
-    assert _line(lines, "⚠ [SDLC-05] glossary.md отсутствует")
+    assert _line(lines, "⚠ [TECH-019] glossary.md отсутствует")
     lines, _r, _d = _run(src, after_step=True)
-    assert _line(lines, "i [SDLC-05] glossary.md отсутствует") and not _line(lines, "⚠ [SDLC-05]")
+    assert _line(lines, "i [TECH-019] glossary.md отсутствует") and not _line(lines, "⚠ [TECH-019]")
 
 
 def test_sdlc04_missing_section_blocker_full_warn_after_step(tmp_path):
     m = _MATRIX.replace(_API_SEC, "")
     lines, ready, _ = _run(make_src(tmp_path, matrix=m))
-    assert not ready and _line(lines, "✗ [SDLC-04] раздела нет")
+    assert not ready and _line(lines, "✗ [TECH-018] раздела нет")
     lines, ready, _ = _run(make_src(tmp_path / "b", matrix=m), after_step=True)
-    assert ready and _line(lines, "⚠ [SDLC-04] раздела нет")
+    assert ready and _line(lines, "⚠ [TECH-018] раздела нет")
 
 
 def test_broken_relative_link_not_downgraded(tmp_path):
-    # НЕсрабатывание понижения: TRF-03 и README комплекта — ✗ в обоих режимах
+    # НЕсрабатывание понижения: TECH-028 и README комплекта — ✗ в обоих режимах
     src = make_src(tmp_path)
     _w(src / "docs/api/x-openapi.yaml", "openapi: 3.0.1\n")
     (src / "docs/README.md").unlink()
     for kw in ({}, {"after_step": True}):
         lines, ready, _ = _run(src, **kw)
         assert not ready
-        assert _line(lines, "✗ [TRF-03] контракты в комплекте")
-        assert _line(lines, "✗ [SDLC-08] README.md комплекта отсутствует")
+        assert _line(lines, "✗ [TECH-028] контракты в комплекте")
+        assert _line(lines, "✗ [TECH-023] README.md комплекта отсутствует")
     assert lines[-1].startswith("ИТОГ: ФОРМА НЕ ПЕРЕНОСИМА: блокеров 2 (новых —)")
 
 
 def test_downgrade_closed_list_keeps_validator_sdlc04(tmp_path):
     g = tg.Gate()
-    g.add("✗", "SDLC-04", "srs/x.md: нет строки трассировки", check="валидатор E_TRACEABILITY_MISSING")
-    g.add("✗", "SDLC-04", "раздела нет", check="матрица: раздел «Покрытие: API ↔ SRS»")
+    g.add("✗", "TECH-018", "srs/x.md: нет строки трассировки", check="валидатор E_TRACEABILITY_MISSING")
+    g.add("✗", "TECH-018", "раздела нет", check="матрица: раздел «Покрытие: API ↔ SRS»")
     g.downgrade(tg._AFTER_STEP_DOWNGRADE, tg._AFTER_STEP_NOTE)
     assert [m for m, *_ in g.lines] == ["✗", "⚠"] and g.blockers == 1
 
@@ -138,14 +138,14 @@ def test_baseline_new_and_gone(tmp_path):
     lines, _r, data = _run(src, after_step=True, baseline=base)
     itog = _line(lines, "ИТОГ:")
     assert itog.startswith("ИТОГ: ФОРМА НЕ ПЕРЕНОСИМА: блокеров 1 (новых 1)"), itog
-    assert _line(lines, "новых блокеров 1: [TRF-03] контракты в комплекте (api/")
+    assert _line(lines, "новых блокеров 1: [TECH-028] контракты в комплекте (api/")
     assert _line(lines, "ушло 1 (относительно r1.md)")
 
 
 def test_baseline_number_change_is_same_blocker(tmp_path):
     g1, g2 = tg.Gate(), tg.Gate()
-    g1.add("✗", "CORE-06", "битые относительные ссылки: 30 из 7263")
-    g2.add("✗", "CORE-06", "битые относительные ссылки: 31 из 7270")
+    g1.add("✗", "TECH-006", "битые относительные ссылки: 30 из 7263")
+    g2.add("✗", "TECH-006", "битые относительные ссылки: 31 из 7270")
     base = [tg._blocker_key(c, k, t) for _m, c, k, t in g1.lines]
     new, gone = tg.baseline_delta(g2, base)
     assert new == [] and gone == 0
@@ -155,8 +155,8 @@ def test_baseline_identifier_digits_distinguish_blockers(tmp_path):
     # НЕсрабатывание схлопывания: номер в имени файла — часть идентификатора, новый блокер
     # в соседнем файле не прячется за старым
     g1, g2 = tg.Gate(), tg.Gate()
-    g1.add("✗", "CORE-06", "srs/process/proc-001.md:12: нет цели", check="валидатор E_LOCAL_LINK_MISSING")
-    g2.add("✗", "CORE-06", "srs/process/proc-002.md:12: нет цели", check="валидатор E_LOCAL_LINK_MISSING")
+    g1.add("✗", "TECH-006", "srs/process/proc-001.md:12: нет цели", check="валидатор E_LOCAL_LINK_MISSING")
+    g2.add("✗", "TECH-006", "srs/process/proc-002.md:12: нет цели", check="валидатор E_LOCAL_LINK_MISSING")
     new, gone = tg.baseline_delta(g2, [tg._blocker_key(c, k, t) for _m, c, k, t in g1.lines])
     assert len(new) == 1 and gone == 1
 
@@ -217,18 +217,18 @@ def _part(src: Path) -> None:
 
 
 def test_part_dirs_follow_sdlc08_and_passport_type_listed(tmp_path):
-    # каталоги части — каталоги карточек комплекта: README-реестр по SDLC-08, как у любой части;
+    # каталоги части — каталоги карточек комплекта: README-реестр по TECH-024, как у любой части;
     # module-passport — тип вне набора платформы; не описан в README — ✗ полного гейта (П9,
     # 2026-11-19), в лёгком режиме — ⚠
     src = make_src(tmp_path)
     _part(src)
     lines, _r, _d = _run(src, after_step=True)
-    ln = _line(lines, "⚠ [SDLC-08] каталоги с карточками без README-реестра")
+    ln = _line(lines, "⚠ [TECH-024] каталоги с карточками без README-реестра")
     assert ln and "srs/widgets-rtl/internal-contract/client" in ln, "\n".join(lines)
-    ln = _line(lines, "⚠ [TRF-04] типы вне закрытого набора платформы не описаны в README комплекта")
+    ln = _line(lines, "⚠ [TECH-029] типы вне закрытого набора платформы не описаны в README комплекта")
     assert ln and "module-passport ×1 (BND)" in ln and "internal-contract ×1 (INTC)" in ln, ln
     lines, _r, _d = _run(src)
-    assert _line(lines, "✗ [TRF-04] типы вне закрытого набора платформы не описаны"), "\n".join(lines)
+    assert _line(lines, "✗ [TECH-029] типы вне закрытого набора платформы не описаны"), "\n".join(lines)
 
 
 def test_passport_type_declared_by_bnd_prefix(tmp_path):
@@ -241,7 +241,7 @@ def test_passport_type_declared_by_bnd_prefix(tmp_path):
         "| **FUN** | Функция |\n", "| **FUN** | Функция |\n| **BND** | паспорт границы |\n"
                                   "| **INTC** | контракт |\n"), encoding="utf-8")
     lines, _r, _d = _run(src, after_step=True)
-    ln = _line(lines, "i [TRF-04] типы вне закрытого набора платформы")
+    ln = _line(lines, "i [TECH-029] типы вне закрытого набора платформы")
     assert ln and "объявлены в README комплекта" in ln, ln
 
 
@@ -266,7 +266,7 @@ def test_after_step_root_junk_dir_blocks(tmp_path):
     _w(src / "docs/build.py", "print(1)\n")
     lines, ready, _ = _run(src, after_step=True)
     assert not ready
-    ln = _line(lines, "✗ [TRF-01] в корне целевой раскладки посторонние каталоги и файлы: archive/, build.py")
+    ln = _line(lines, "✗ [TECH-026] в корне целевой раскладки посторонние каталоги и файлы: archive/, build.py")
     assert ln, "\n".join(lines)
 
 
@@ -278,25 +278,25 @@ def test_after_step_root_standard_dirs_pass(tmp_path):
         _w(src / f"docs/{d}/x.md", "# x\n")
     lines, ready, _ = _run(src, after_step=True)
     assert ready, "\n".join(lines)
-    assert _line(lines, "✓ [TRF-01] в корне целевой раскладки только разделы комплекта и markdown")
+    assert _line(lines, "✓ [TECH-026] в корне целевой раскладки только разделы комплекта и markdown")
 
 
 def test_after_step_root_modules_dir_blocks(tmp_path):
-    # docs/modules/ — не раздел комплекта (каталог мини-комплекта снят): ✗ TRF-01
+    # docs/modules/ — не раздел комплекта (каталог мини-комплекта снят): ✗ TECH-026
     src = make_src(tmp_path)
     _w(src / "docs/modules/widgets-rtl/README.md", "# П\n")
     lines, ready, _ = _run(src, after_step=True)
     assert not ready
-    assert _line(lines, "✗ [TRF-01] в корне целевой раскладки посторонние каталоги и файлы: modules/"), \
+    assert _line(lines, "✗ [TECH-026] в корне целевой раскладки посторонние каталоги и файлы: modules/"), \
         "\n".join(lines)
 
 
 def test_after_step_root_api_not_doubled(tmp_path):
-    # api/ — свой блокер TRF-03, в строке корня не повторяется
+    # api/ — свой блокер TECH-028, в строке корня не повторяется
     src = make_src(tmp_path)
     _w(src / "docs/api/x-openapi.yaml", "openapi: 3.0.1\n")
     lines, _r, _d = _run(src, after_step=True)
-    assert _line(lines, "✗ [TRF-03] контракты в комплекте")
+    assert _line(lines, "✗ [TECH-028] контракты в комплекте")
     assert not any("корне целевой раскладки посторонние" in l for l in lines)
 
 

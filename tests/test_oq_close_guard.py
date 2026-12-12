@@ -158,7 +158,7 @@ def test_debt_closed_entry_open(tmp_path):
     assert ok and len(warns) == 1
     assert warns[0].startswith(f"⚠ долг FUN-001 по OQ-001 закрыт припиской ({AFTER}, a1b2c3d4), а "
                                "запись журнала открыта («ответ получен, разбор»)")
-    assert "CORE-20" in warns[0]
+    assert "TECH-008" in warns[0]
 
 
 def test_both_closed_counts_closed_debt(tmp_path):
