@@ -70,7 +70,18 @@
   страница; ID в матрице, определённый внутри документа этой страницы, —
   законное уточнение и сохраняется.
 
+Срез матрицы (12.12.2026): матрица большого комплекта — сотни строк, агент режима изменения
+читает только строки своих карточек. `--rows <ID>[,<ID>…]` печатает для каждого раздела, где
+нашлась строка: заголовок раздела (и подраздела `###`, если таблица под ним), шапку таблицы и
+строки, в любой ячейке которых стоит названный ID целиком (`FUN-CL-01` не находит `FUN-CL-010`,
+`FUN-CL-01.1`, `EXT-FUN-CL-01`; регистр учитывается — путь ссылки в нижнем регистре не
+совпадает); ID без строк — «нет строк: <ID>». `--sections` — перечень разделов с числом строк
+таблиц. Оба ключа таблицы читают как есть (матрица не по шаблону — не помеха), файл не меняют,
+код 0; с `--check` и `--write` не сочетаются.
+
 Запуск: python matrix_sync.py --docs <корень комплекта>
+        python matrix_sync.py --docs <корень> --rows FUN-CL-01,ENT-003
+        python matrix_sync.py --docs <корень> --sections
 """
 import argparse
 import os
@@ -1112,6 +1123,90 @@ def write(docs: Path, matrix: Optional[Path] = None) -> Tuple[List[str], int]:
         + summary[::-1], 0
 
 
+# ---------------------------------------------------------------- срез матрицы (--rows, --sections)
+
+_SEP_ROW_RE = re.compile(r"^\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)*\|?\s*$")
+_SUBHEAD_RE = re.compile(r"^#{3,6}\s")
+
+
+def _id_in_text_re(i: str) -> "re.Pattern[str]":
+    """ID целиком: слева не буква, не цифра, не «-», «_», «.»; справа не буква, не цифра, не
+    «-», «_» и не «.<цифра>» (суб-ID «FUN-CL-01.1» — другой ID)."""
+    return re.compile(r"(?<![\w.-])" + re.escape(i) + r"(?![\w-]|\.\d)")
+
+
+def _matrix_tables(lines: List[str]):
+    """(раздел, подраздел или "", строки таблицы как в файле) — таблицы вне блоков кода."""
+    for sec in parse_matrix("\n".join(lines)):
+        for a, b in sec.tables:
+            sub = ""
+            for j in range(a - 1, sec.start, -1):
+                if _SUBHEAD_RE.match(lines[j]):
+                    sub = lines[j].rstrip()
+                    break
+            yield sec, sub, lines[a:b]
+
+
+def _table_parts(rows: List[str]) -> Tuple[List[str], List[str]]:
+    """(шапка с разделителем, строки данных) таблицы как в файле."""
+    head = rows[:1]
+    rest = rows[1:]
+    while rest and _SEP_ROW_RE.match(rest[0].strip()):
+        head.append(rest[0])
+        rest = rest[1:]
+    return head, rest
+
+
+def _read_matrix_lines(matrix: Path) -> List[str]:
+    text = matrix.read_bytes().decode("utf-8", errors="replace").lstrip("\ufeff")
+    return [ln.rstrip("\r") for ln in text.split("\n")]
+
+
+def matrix_rows(docs: Path, ids: List[str], matrix: Optional[Path] = None) -> List[str]:
+    """--rows: строки матрицы с названными ID — по разделам, с шапкой таблицы."""
+    matrix = matrix or docs / MATRIX
+    if not matrix.is_file():
+        return [f"i матрицы нет: {matrix.name}"]
+    lines = _read_matrix_lines(matrix)
+    pats = [(i, _id_in_text_re(i)) for i in ids]
+    found: Set[str] = set()
+    out: List[str] = []
+    last_sec = None
+    for sec, sub, rows in _matrix_tables(lines):
+        head, data = _table_parts(rows)
+        hit = []
+        for ln in data:
+            got = [i for i, rx in pats if rx.search(ln)]
+            if got:
+                hit.append(ln)
+                found.update(got)
+        if not hit:
+            continue
+        if sec is not last_sec:
+            out += ([""] if out else []) + [f"## {sec.title}", ""]
+            last_sec = sec
+        elif out and out[-1] != "":
+            out.append("")
+        if sub:
+            out += [sub, ""]
+        out += head + hit
+    out += [f"нет строк: {i}" for i in ids if i not in found]
+    return out
+
+
+def matrix_sections(docs: Path, matrix: Optional[Path] = None) -> List[str]:
+    """--sections: разделы матрицы по порядку с числом строк таблиц (без шапок)."""
+    matrix = matrix or docs / MATRIX
+    if not matrix.is_file():
+        return [f"i матрицы нет: {matrix.name}"]
+    lines = _read_matrix_lines(matrix)
+    counts: Dict[int, int] = {}
+    secs = parse_matrix("\n".join(lines))
+    for sec, _sub, rows in _matrix_tables(lines):
+        counts[sec.start] = counts.get(sec.start, 0) + len(_table_parts(rows)[1])
+    return [f"{sec.title}: строк {counts.get(sec.start, 0)}" for sec in secs]
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="Выводимые разделы матрицы трассировки: "
                                  "сверка с телами документов (--check) и пересборка "
@@ -1123,7 +1218,21 @@ def main(argv: Optional[List[str]] = None) -> int:
     mode.add_argument("--check", action="store_true", help="сверка (режим по умолчанию)")
     mode.add_argument("--write", action="store_true",
                       help="пересобрать выводимые разделы (ручные не трогаются)")
+    mode.add_argument("--rows", metavar="ID[,ID…]", default=None,
+                      help="напечатать только строки с этими ID (ID целиком) по разделам, "
+                           "с шапкой таблицы; файл не меняется")
+    mode.add_argument("--sections", action="store_true",
+                      help="напечатать разделы матрицы с числом строк; файл не меняется")
     args = ap.parse_args(argv)
+    if args.rows is not None:
+        ids = [x.strip() for x in args.rows.split(",") if x.strip()]
+        if not ids:
+            ap.error("--rows: нужен хотя бы один ID")
+        print("\n".join(matrix_rows(args.docs, ids, args.matrix)))
+        return 0
+    if args.sections:
+        print("\n".join(matrix_sections(args.docs, args.matrix)))
+        return 0
     if args.write:
         report, code = write(args.docs, args.matrix)
         print("\n".join(report))
