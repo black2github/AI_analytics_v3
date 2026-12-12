@@ -8,7 +8,7 @@
 from pathlib import Path
 
 from app.scripts.CI import matrix_sync as ms
-from tests.test_matrix_sync import REGISTRY, fm, kit, w
+from tests.test_matrix_sync import REGISTRY, fm, has_row, kit, squash, w
 
 OLD_HDR = "| Функция | Название | Экраны | Данные | Контроли | Уведомления | Печатные формы |"
 NEW_HDR = "| Функция | Название | Вызовы | Экраны | Данные | Контроли | Уведомления | Печатные формы |"
@@ -77,8 +77,8 @@ def test_old_matrix_warned_then_write_adds_and_keeps_other_cells(tmp_path):
     before = (docs / "traceability-matrix.md").read_text(encoding="utf-8")
     _write_ok(docs)
     after = (docs / "traceability-matrix.md").read_text(encoding="utf-8")
-    assert NEW_HDR in after
-    assert "| FUN-CL-01 | Сохранение | CALL-INT-001 | SCR-CL-01 | ENT-001 | CTL-GRP-1 | — | — |" in after, after
+    assert has_row(NEW_HDR, after)
+    assert has_row("| FUN-CL-01 | Сохранение | CALL-INT-001 | SCR-CL-01 | ENT-001 | CTL-GRP-1 | — | — |", after), after
     # раздел процессов и всё до покрытия функций — байт в байт
     assert before.split("## Покрытие: функции")[0] == after.split("## Покрытие: функции")[0]
     assert before.split("## Покрытие: процессы")[1] == after.split("## Покрытие: процессы")[1]
@@ -146,8 +146,8 @@ def test_own_contract_written_in_cell_warned_and_removed(tmp_path):
     _intc(docs, 1)
     _write_ok(docs)
     m = docs / "traceability-matrix.md"
-    m.write_text(m.read_text(encoding="utf-8").replace(
-        "| FUN-CL-01 | Сохранение | — |", "| FUN-CL-01 | Сохранение | INTC-001 |"), encoding="utf-8")
+    m.write_text(squash(m.read_text(encoding="utf-8")).replace(
+        "|FUN-CL-01|Сохранение|—|", "|FUN-CL-01|Сохранение|INTC-001|"), encoding="utf-8")
     report, warn = ms.check(docs)
     text = "\n".join(report)
     assert warn and "свой контракт функции метода в «Вызовах»" in text and "FUN-CL-01 «Вызовы»: INTC-001" in text, text
@@ -166,4 +166,4 @@ def test_process_calls_unchanged_by_pair_rule(tmp_path):
                  + "| 2 | вызов [INTC-001](../internal-contract/intc-001.md) |\n", encoding="utf-8")
     _write_ok(docs)
     text = (docs / "traceability-matrix.md").read_text(encoding="utf-8")
-    assert "| PROC-001 | Обработка | — | FUN-CL-01 | INTC-001 |" in text, text
+    assert has_row("| PROC-001 | Обработка | — | FUN-CL-01 | INTC-001 |", text), text

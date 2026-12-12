@@ -183,11 +183,13 @@ def test_registry_ext_column_write_keeps_column_and_values(tmp_path):
     rep, code = ms.write(root)
     assert code == 0, rep
     t = (root / "traceability-matrix.md").read_text(encoding="utf-8")
-    assert "| ID | Название | Файл | Ссылка на внешний репозиторий |" in t
-    assert "[FLAG-004](https://gitlab.example/y/srs/feature-flags.md) |" in t
+    # с 12.12.2026 выводимые таблицы пишутся выровненными — сравнение по ячейкам
+    from tests.test_matrix_sync import has_row, squash
+    assert has_row("| ID | Название | Файл | Ссылка на внешний репозиторий |", t)
+    assert "[FLAG-004](https://gitlab.example/y/srs/feature-flags.md)|" in squash(t)
     flag1 = next(l for l in t.splitlines() if l.startswith("| FLAG-001 "))
-    assert flag1.endswith("| — |") and "eco_x_new_button" in flag1
-    assert "| FLAG-000 | Файл Feature-flag |" in t
+    assert ms.table_cells(flag1)[-1] == "—" and "eco_x_new_button" in flag1
+    assert has_row("| FLAG-000 | Файл Feature-flag |", t)
     rep, warn = ms.check(root)
     assert not warn, rep
     before = (root / "traceability-matrix.md").read_bytes()

@@ -28,6 +28,15 @@
 ⚠ «порядок разделов не по шаблону» и сверяет разделы, `--write` пересобирает
 таблицы на их местах и порядок разделов сохраняет как есть.
 
+Запись следует форме таблицы (12.12.2026): «не изменён» решается по ячейкам — пробелы
+выравнивания и ширина разделителя фактом не являются; таблица с теми же ячейками не трогается.
+Изменённая выровненная таблица (позиции «|» совпадают во всех строках, как проверяет скрипт
+платформы `align_tables.py`) пишется выровненной целиком по правилу ширины скрипта (функция
+`kitcheck.md.aligned_block`), компактная — компактной: строки с теми же ячейками переносятся байт
+в байт. Пустая таблица пишется выровненной — это целевая форма. Выравнивание компактной матрицы —
+отдельным коммитом, с правкой содержания не смешивается. Повторный `--write` файл не меняет.
+Ручные разделы не выравниваются.
+
 Отказ (код 2, файл не тронут) — всякий раз, когда пересборка потеряла бы
 факт: структура не по шаблону; ID в ячейке, на который нет ссылки в
 документах, которого нет в комплекте или у префикса которого нет колонки;
@@ -96,11 +105,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import selfcheck as scx  # noqa: E402
 try:
     from kitcheck.md import (  # noqa: E402
-        code_line_flags, is_migration_service_file, is_signed_fields_card, table_cells)
+        aligned_block, code_line_flags, is_aligned_block, is_migration_service_file,
+        is_signed_fields_card, table_cells)
     from kitcheck.checks.method_function_contour import find_pairs  # noqa: E402
 except ImportError:  # импорт пакетом app.scripts.CI (тесты)
     from .kitcheck.md import (  # type: ignore  # noqa: E402
-        code_line_flags, is_migration_service_file, is_signed_fields_card, table_cells)
+        aligned_block, code_line_flags, is_aligned_block, is_migration_service_file,
+        is_signed_fields_card, table_cells)
     from .kitcheck.checks.method_function_contour import find_pairs  # type: ignore  # noqa: E402
 
 MATRIX = "traceability-matrix.md"
@@ -917,6 +928,28 @@ def _table(cols: List[str], rows: List[str]) -> List[str]:
     return [_row(cols), _row(["---"] * len(cols))] + rows
 
 
+def _keep_old_lines(old: List[str], new: List[str]) -> List[str]:
+    """Компактная запись: строка новой таблицы, ячейки которой совпали со строкой файла, берётся
+    из файла как есть (байт в байт); шапка и разделитель — из файла, если шапка та же."""
+    pool: Dict[Tuple[str, ...], List[str]] = {}
+    for ln in old[2:]:
+        pool.setdefault(tuple(_split_row(ln)), []).append(ln)
+    out = list(old[:2]) if old[:1] and _split_row(old[0]) == _split_row(new[0]) else new[:2]
+    for ln in new[2:]:
+        got = pool.get(tuple(_split_row(ln)))
+        out.append(got.pop(0) if got else ln)
+    return out
+
+
+def _table_cells(block: List[str]) -> List[Tuple[str, ...]]:
+    """Ячейки строк таблицы без разделителя (сравнение «таблица не изменилась» по ячейкам: пробелы
+    выравнивания и ширина разделителя фактом не являются)."""
+    out = [tuple(_split_row(ln)) for ln in block]
+    if len(out) > 1 and all(re.fullmatch(r":?-+:?", c) for c in out[1] if c):
+        del out[1]
+    return out
+
+
 def _same_name(a: str, b: str) -> bool:
     """Названия совпадают без учёта тега источника «[XX_YY]», пробелов и ё/е."""
     def n(x: str) -> str:
@@ -1102,16 +1135,29 @@ def write(docs: Path, matrix: Optional[Path] = None) -> Tuple[List[str], int]:
         "proc": build_coverage(by_key["proc"], lines, kit, "proc"),
         "sources": build_sources(by_key["sources"], lines, kit),
     }
+    # запись следует форме таблицы (12.12.2026): «не изменён» — по ячейкам, таблица с теми же
+    # ячейками не трогается, выровненная она или компактная; изменённая выровненная таблица
+    # (позиции «|» во всех строках совпадают — проверка скрипта платформы align_tables.py)
+    # пишется выровненной целиком, компактная — компактной, строки с теми же ячейками — байт в
+    # байт; пустая таблица (раздел создаётся) — выровненной, это целевая форма. Выравнивание
+    # компактной матрицы — отдельным коммитом (утилита разового выравнивания), с правкой
+    # содержания не смешивается
     summary: List[str] = []
     for key in sorted(new_tables, key=lambda k: -by_key[k].tables[0][0]):
         t0, t1 = by_key[key].tables[0]
-        old_rows, new_rows = lines[t0 + 2:t1], new_tables[key][2:]
+        old_block = lines[t0:t1]
+        old_rows = _table_cells(old_block)[1:]
+        new_rows = _table_cells(new_tables[key])[1:]
+        if _table_cells(old_block) == _table_cells(new_tables[key]):
+            continue
         added = len(set(new_rows) - set(old_rows))
         removed = len(set(old_rows) - set(new_rows))
-        if added or removed or lines[t0:t1] != new_tables[key]:
-            summary.append(f"   «{by_key[key].title}»: строк новых или изменённых {added}, "
-                           f"ушедших или изменённых {removed}")
-        lines[t0:t1] = new_tables[key]
+        summary.append(f"   «{by_key[key].title}»: строк новых или изменённых {added}, "
+                       f"ушедших или изменённых {removed}")
+        if not old_rows or is_aligned_block(old_block):
+            lines[t0:t1] = aligned_block(new_tables[key])
+        else:
+            lines[t0:t1] = _keep_old_lines(old_block, new_tables[key])
     out = "\n".join(lines)
     if out == text:
         return ["✓ выводимые разделы совпадают с документами — файл не перезаписан"], 0

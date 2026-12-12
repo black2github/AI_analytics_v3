@@ -91,9 +91,10 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
-    from kitcheck.md import code_line_flags, frontmatter_split, table_cells  # noqa: E402
+    from kitcheck.md import aligned, code_line_flags, frontmatter_split, table_cells  # noqa: E402
 except ImportError:  # импорт пакетом app.scripts.CI (тесты)
-    from .kitcheck.md import code_line_flags, frontmatter_split, table_cells  # type: ignore  # noqa: E402
+    from .kitcheck.md import (  # type: ignore  # noqa: E402
+        aligned, code_line_flags, frontmatter_split, table_cells)
 
 # словарь каналов: значение поля channel → отображение в реестре; порядок — порядок групп
 CHANNELS: List[Tuple[str, str]] = [
@@ -824,13 +825,7 @@ def _esc(text: str) -> str:
     return re.sub(r"(?<!\\)\|", r"\\|", re.sub(r"\s+", " ", text)).strip() or NO_VALUE
 
 
-def aligned(cols: List[str], rows: List[List[str]]) -> List[str]:
-    """Таблица, выровненная пробелами (шаблон: «таблицы выровнены пробелами»)."""
-    widths = [max([len(c)] + [len(r[n]) for r in rows] + [3]) for n, c in enumerate(cols)]
-
-    def line(cells: List[str]) -> str:
-        return "| " + " | ".join(c.ljust(widths[n]) for n, c in enumerate(cells)) + " |"
-    return [line(cols), "| " + " | ".join("-" * w for w in widths) + " |"] + [line(r) for r in rows]
+# aligned() — таблица, выровненная пробелами: дом функции — kitcheck/md.py (12.12.2026)
 
 
 def _order(card: Card) -> Tuple[int, int, str]:

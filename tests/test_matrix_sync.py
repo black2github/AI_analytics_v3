@@ -1,6 +1,7 @@
 # tests/test_matrix_sync.py
 """Пакет 2, задача 10, шаг 2: matrix_sync — выводимые разделы матрицы
 трассировки сверяются с телами документов (--check)."""
+import re
 from pathlib import Path
 
 import pytest
@@ -107,6 +108,19 @@ def test_link_only_in_matrix_warned_and_reused_retired_id(tmp_path):
 
 # ------------------------------------------------------------- --write (С3)
 
+def squash(text: str) -> str:
+    """Строки таблиц без пробелов у «|»: --write пишет выводимые таблицы выровненными
+    (12.12.2026), утверждения сравнивают ячейки, а не ширину колонок."""
+    def row(ln: str) -> str:
+        ln = re.sub(r"\s*\|\s*", "|", ln)
+        return re.sub(r"(?<=\|):?-{3,}:?(?=\|)", "---", ln)   # ширина разделителя
+    return "\n".join(row(ln) if ln.lstrip().startswith("|") else ln for ln in text.split("\n"))
+
+
+def has_row(row: str, text: str) -> bool:
+    return squash(row) in squash(text)
+
+
 def _section(text: str, title: str) -> str:
     start = text.index("## " + title)
     nxt = text.find("\n## ", start + 3)
@@ -134,9 +148,9 @@ def test_write_rebuilds_derived_keeps_manual_bytes_bom_crlf(tmp_path):
     for title in ("Покрытие: API ↔ SRS", "Долги по ссылкам"):
         assert _section(t0, title) == _section(t1, title)
     assert "Вводный текст раздела — ручной." in _section(t1, "Реестр ID")
-    assert "| SCR-CL-05 | снят 2026-08-30: тип изменён, преемник FUN-CL-01 | — |" in t1
-    assert "| SCR-CL-02 | Список | `srs/screen-form/scr-cl-02.md` |" in t1
-    assert "| FUN-CL-01 | Сохранение | — | SCR-CL-01, SCR-CL-02 | ENT-001 | CTL-GRP-1 | — | — |" in t1
+    assert has_row("| SCR-CL-05 | снят 2026-08-30: тип изменён, преемник FUN-CL-01 | — |", t1)
+    assert has_row("| SCR-CL-02 | Список | `srs/screen-form/scr-cl-02.md` |", t1)
+    assert has_row("| FUN-CL-01 | Сохранение | — | SCR-CL-01, SCR-CL-02 | ENT-001 | CTL-GRP-1 | — | — |", t1)
     assert not ms.check(docs)[1], ms.check(docs)[0]
 
 
@@ -331,7 +345,7 @@ def test_new_registry_row_name_link_becomes_text(tmp_path):
     report, code = ms.write(docs)
     assert code == 0, report
     text = (docs / "traceability-matrix.md").read_text(encoding="utf-8")
-    assert "| CTL-GRP-1 | Группа сохранения — FUN-CL-01 | `srs/control/README.md` |" in text, text
+    assert has_row("| CTL-GRP-1 | Группа сохранения — FUN-CL-01 | `srs/control/README.md` |", text), text
     assert "](../function/fun-cl-01.md)" not in text.split("## Покрытие")[0]
 
 
@@ -372,10 +386,10 @@ def test_write_adds_ntf_column_and_keeps_other_cells(tmp_path):
     rep_, code = ms.write(docs)
     assert code == 0, rep_
     after = m.read_text(encoding="utf-8")
-    assert ("| Функция | Название | Вызовы | Экраны | Данные | Контроли | Уведомления | Печатные формы |"
-            in after)
-    assert "| FUN-CL-01 | Сохранение | — | SCR-CL-01 | ENT-001 | CTL-GRP-1 | — | — |" in after, after
-    assert "| PROC-001 | Обработка | — | FUN-CL-01 | — | — | — | — | — | — |" in after, after
+    assert has_row("| Функция | Название | Вызовы | Экраны | Данные | Контроли | Уведомления | Печатные формы |",
+                   after)
+    assert has_row("| FUN-CL-01 | Сохранение | — | SCR-CL-01 | ENT-001 | CTL-GRP-1 | — | — |", after), after
+    assert has_row("| PROC-001 | Обработка | — | FUN-CL-01 | — | — | — | — | — | — |", after), after
     # вне таблиц покрытия — байт в байт
     assert before.split("## Покрытие: функции")[0] == after.split("## Покрытие: функции")[0]
     assert before.split("## Покрытие: API")[1] == after.split("## Покрытие: API")[1]
@@ -395,7 +409,7 @@ def test_ntf_and_intc_go_to_their_columns(tmp_path):
     rep_, code = ms.write(docs)
     assert code == 0, rep_
     after = reg.read_text(encoding="utf-8")
-    assert "| PROC-001 | Обработка | — | FUN-CL-01 | INTC-001 | NTF-000 | — | — | — | — |" in after, after
+    assert has_row("| PROC-001 | Обработка | — | FUN-CL-01 | INTC-001 | NTF-000 | — | — | — | — |", after), after
     report, warn = ms.check(docs)
     assert not warn, report
 
@@ -496,7 +510,7 @@ def test_nfr_rows_written_then_check_converges(tmp_path):
     report, code = ms.write(docs)
     assert code == 0, report
     reg = _section((docs / "traceability-matrix.md").read_text(encoding="utf-8"), "Реестр ID")
-    assert "| nfr-avl | Доступность | `nfr/nfr-avl.md` |" in reg, reg
+    assert has_row("| nfr-avl | Доступность | `nfr/nfr-avl.md` |", reg), reg
     report, warn = ms.check(docs)
     assert not warn, report
     before = (docs / "traceability-matrix.md").read_bytes()

@@ -17,6 +17,7 @@ import matrix_sync as ms  # noqa: E402
 import selfcheck as sc  # noqa: E402
 from tests.test_transfer_gate import (  # noqa: E402,F401 — platform_catalog: сервис X платформенный
     _API_SEC, _MATRIX, _w, make_src, platform_catalog)
+from tests.test_matrix_sync import has_row  # noqa: E402
 
 _REG_SEC = _MATRIX[_MATRIX.index("## Реестр ID"):_MATRIX.index("## Покрытие: функции")]
 _INTC = "---\nid: INTC-001\ntitle: 'М'\ntype: internal-contract\nservice: X\n---\n\n# М\n"
@@ -104,7 +105,7 @@ def test_matrix_sync_write_keeps_order(tmp_path):
     out = mx.read_text(encoding="utf-8")
     heads = [ln for ln in out.splitlines() if ln.startswith("## ")]
     assert heads.index("## Реестр ID") > heads.index("## Покрытие: процессы → артефакты"), heads
-    assert "| ENT-002 | Адрес | `srs/data-model/ent-002.md` |" in out
+    assert has_row("| ENT-002 | Адрес | `srs/data-model/ent-002.md` |", out)
 
 
 def test_matrix_sync_write_refuses_blocking(tmp_path):

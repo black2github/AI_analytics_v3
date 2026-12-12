@@ -515,9 +515,38 @@ def collect_matrix(top: Path, base: Optional[str], matrix_rec: Optional[dict]) -
     if matrix_rec is None:
         return {"changed": False, "added": _classify_rows([]), "removed": _classify_rows([])}
     added, removed = added_removed_lines(top, base, matrix_rec)
+    added_rows, removed_rows = _cells_changed(_split_matrix_rows(added),
+                                              _split_matrix_rows(removed))
     return {"changed": True,
-            "added": _classify_rows(_split_matrix_rows(added)),
-            "removed": _classify_rows(_split_matrix_rows(removed))}
+            "added": _classify_rows(added_rows),
+            "removed": _classify_rows(removed_rows)}
+
+
+def _cells_changed(added: List[str], removed: List[str]) -> Tuple[List[str], List[str]]:
+    """Строки матрицы сравниваются по ячейкам (12.12.2026): пара «снята — добавлена» с теми же
+    ячейками — это только пробелы выравнивания (matrix_sync.py --write пишет таблицы
+    выровненными; ширина колонки меняется от одной длинной ячейки), в раздел отчёта она не
+    попадает. Порядок оставшихся строк — как в диффе."""
+    left: Dict[Tuple[str, ...], int] = {}
+    for r in removed:
+        k = tuple(sc.table_cells(r))
+        left[k] = left.get(k, 0) + 1
+    gone = dict(left)
+    out_added: List[str] = []
+    for r in added:
+        k = tuple(sc.table_cells(r))
+        if left.get(k):
+            left[k] -= 1
+        else:
+            out_added.append(r)
+    out_removed: List[str] = []
+    for r in removed:
+        k = tuple(sc.table_cells(r))
+        if gone[k] > left[k]:
+            gone[k] -= 1   # снята в паре с добавленной теми же ячейками
+        else:
+            out_removed.append(r)
+    return out_added, out_removed
 
 
 def _row_paths(matrix_text: str, rid: str) -> List[str]:
@@ -557,6 +586,8 @@ def _fact_text(line: str) -> str:
     s = line.strip()
     if s.startswith("|"):
         s = s.strip("|").strip()
+        # пробелы выравнивания перед «|» (12.12.2026) — не текст факта; «\|» в ячейке не трогается
+        s = re.sub(r" {2,}\|", " |", s)
     s = re.sub(r"^(?:#{1,6}\s+|[-*]\s+)", "", s)
     s = s.replace("|", "\\|")
     return s if len(s) <= 200 else s[:197] + "…"
@@ -575,8 +606,17 @@ def collect_facts(top: Path, base: Optional[str], files: List[dict],
     for f in files:
         if f["kind"] != "card" or f["action"] == "снят" or not f["id"]:
             continue
-        added, _ = added_removed_lines(top, base, {"path": f["git_path"], "status": f["status"],
-                                                  "old": f["old"]})
+        added, removed = added_removed_lines(top, base, {"path": f["git_path"],
+                                                        "status": f["status"], "old": f["old"]})
+        # строки таблиц сравниваются по ячейкам (12.12.2026): строка, снятая и добавленная с
+        # теми же ячейками, — только пробелы выравнивания (колонку расширила соседняя ячейка),
+        # фактом она не является; реально добавленная строка — факт, как прежде
+        same_rows: Dict[Tuple[str, ...], int] = {}
+        for r in removed:
+            rs = r.strip()
+            if _TABLE_ROW_RE.match(rs) and not _TABLE_SEP_RE.match(rs):
+                k = tuple(sc.table_cells(rs))
+                same_rows[k] = same_rows.get(k, 0) + 1
         # шапка созданной карточки — не факты (общая граница шапки); у
         # изменённой карточки первая добавленная «---» — черта текста, не
         # шапка: прежде она срезала факты до следующей «---»
@@ -602,6 +642,10 @@ def collect_facts(top: Path, base: Optional[str], files: List[dict],
                 nxt = added[i + 1].strip() if i + 1 < len(added) else ""
                 if _TABLE_SEP_RE.match(nxt):
                     continue  # шапка таблицы
+                k = tuple(sc.table_cells(s.strip()))
+                if same_rows.get(k):
+                    same_rows[k] -= 1
+                    continue  # те же ячейки — только выравнивание
             if not (is_row or _LIST_FACT_RE.match(s) or _HEADING_FACT_RE.match(s.strip())):
                 continue
             where = f"`{f['id']}`" + (f", {current_inner}" if current_inner and not m else "")

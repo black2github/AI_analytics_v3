@@ -257,6 +257,47 @@ def table_cells(line: str) -> List[str]:
     `[c.strip() for c in line.strip().strip("|").split("|")]`."""
     return [c.strip() for c in split_cells(strip_row(line))]
 
+# --- выравнивание таблиц (12.12.2026) ---------------------------------------------------
+# Правило ширины — как у скрипта платформы skills/manual-writing/scripts/align_tables.py (база
+# знаний, профиль разметки ean-mdlint, MD060 «таблицы aligned»): ширина колонки — длина самой
+# длинной ячейки (len, «\\|» — два знака), не меньше 3; ячейки дополняются пробелами справа,
+# разделитель — дефисы на всю ширину. Дом функции — здесь: утилиты реестров и матрицы берут её
+# отсюда.
+_SEP_CELL_RE = re.compile(r"^:?-+:?$")
+
+
+def aligned(cols: List[str], rows: List[List[str]]) -> List[str]:
+    """Таблица, выровненная пробелами (шаблоны канона: «таблицы выровнены пробелами»)."""
+    widths = [max([len(c)] + [len(r[n]) for r in rows] + [3]) for n, c in enumerate(cols)]
+
+    def line(cells: List[str]) -> str:
+        return "| " + " | ".join(c.ljust(widths[n]) for n, c in enumerate(cells)) + " |"
+    return [line(cols), "| " + " | ".join("-" * w for w in widths) + " |"] + [line(r) for r in rows]
+
+
+def _pipe_positions(line: str) -> List[int]:
+    row = line.strip().replace("\\|", "\0\0")
+    return [i for i, ch in enumerate(row) if ch == "|"]
+
+
+def is_aligned_block(block: List[str]) -> bool:
+    """Таблица выровнена: позиции «|» совпадают во всех строках (проверка скрипта платформы
+    align_tables.py, «\\|» — два знака)."""
+    first = _pipe_positions(block[0]) if block else []
+    return all(_pipe_positions(ln) == first for ln in block[1:])
+
+
+def aligned_block(block: List[str]) -> List[str]:
+    """Готовая таблица (шапка, разделитель, строки) — выровненной; ячейки не меняются, недостающие
+    в строке дополняются пустыми до числа колонок самой широкой строки (как у скрипта платформы)."""
+    rows = [table_cells(ln) for ln in block]
+    body = [r for n, r in enumerate(rows)
+            if not (n == 1 and all(_SEP_CELL_RE.match(c) for c in r if c))]
+    width = max(len(r) for r in body)
+    body = [r + [""] * (width - len(r)) for r in body]
+    return aligned(body[0], body[1:])
+
+
 _PID_RE = re.compile(r"\d{4,}")
 
 
