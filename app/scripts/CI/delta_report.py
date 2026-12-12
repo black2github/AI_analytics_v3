@@ -79,6 +79,14 @@
 #      формы в ИЗМЕНЁННОЙ карточке против её текста в базе: сплющенные
 #      атрибуты, форма ветвлений, ссылки на сущности раньше полной ссылки.
 #      Замечания, код 0; гейт — скилл («пока есть замечания — не сдавать»).
+#   9. Сторож ответа аналитика и сторож решения о Feature-flag (прогон change на
+#      слабой модели 12.12: семь границ захода закрыты строкой постановки «Постановка
+#      верна.», решение о флаге не спрошено) — по файлу постановки, в `--questions` и
+#      `--check`: ответ пункта ссылается на строку «Постановки (дословно)», которая есть
+#      и подтверждает этот пункт (граница — «границы приняты» или номер пункта; решение —
+#      номер пункта, если на строку ссылаются два решения и больше); в «Решениях» есть
+#      пункт «Feature-flag …» или в постановке — строка со словом «Feature-flag» / «флаг»
+#      (в `--check` — только при карточках в дельте). Замечания, код 0.
 #
 # ОГРАНИЧИТЕЛИ. Утилита read-only: в репозитории ничего не меняет, пишет в
 # stdout и/или в файл `--out`. Это вход для человека, не гейт: замечания
@@ -774,7 +782,9 @@ def _question_notes(cell: str, boundary: bool = False) -> List[str]:
     # прогон 27.10 (TEAMTB-202610272); голые ID в границах проверяются как везде
     in_boundary_section = boundary
     boundary = boundary or ("по умолчанию" in text.lower() and "DFR-" in text)
-    if "рекоменду" not in text.lower() and not boundary:
+    # пункт о Feature-flag (шаблон task.md, первая строка «Решений») рекомендации не несёт:
+    # имя флага называет аналитик, «Рекомендации нет: решает аналитик» — форма шаблона
+    if "рекоменду" not in text.lower() and not boundary and not is_flag_item(text):
         out.append("нет рекомендации агента («Рекомендую …»)")
     # e. несколько вопросов в одной строке
     n_q = text.count("?")
@@ -809,6 +819,147 @@ def check_questions(task_text: str) -> List[str]:
         n = cells[0] or str(k)
         out += [f"вопрос {n}: {x}" for x in _question_notes(cells[1], boundary)]
     return out
+
+
+# --- сторож ответа аналитика и сторож решения о Feature-flag (2026-12-12) ------------
+# Прогон change на слабой модели 12.12: семь границ захода записаны в конце захода с ответом
+# «T-…-04 (границы приняты)», а строка T-04 постановки — «Постановка верна.»; решение о
+# Feature-flag не спрошено. Оба сторожа судят только по файлу постановки tasks/<JIRA-ID>.md.
+#
+# Признаки — по форме записи: ссылка ответа на строку постановки, номер пункта (число после
+# «п.», «пп.», «№» или в начале фразы перед «—», «.», «)», диапазон и перечень через запятую).
+# Слова «границы приняты» — форма ответа, заданная шаблоном постановки (task.md, «Границы
+# захода»); «Feature-flag» — термин канона в форме шаблона постановки (первая строка
+# «Решений»), «флаг» — его русское имя в постановке аналитика. Слов источника нет: словарная
+# эвристика не вводится, список подтверждений шире «границы приняты» не расширяется.
+
+_TASK_VERBATIM_HEAD_RE = re.compile(r"^##\s+Постановка\s+\(дословно\)", re.I | re.M)
+# строка постановки: «- **T-<КЛЮЧ>-NN** (дата, автор): текст»
+_TASK_LINE_RE = re.compile(r"^\s*[-*]\s+\*\*(T-[A-Za-z][\w-]*-\d+)\*\*\s*(?:\([^)]*\))?\s*:?\s*(.*)$")
+_TASK_REF_RE = re.compile(r"(?<![\w-])T-[A-Za-z][\w-]*-\d+(?![\w-])")
+_ACCEPTED_RE = re.compile(r"границы\s+приняты", re.I)
+# номер пункта: одно-три знака, не часть кода, даты, суммы или идентификатора
+_ITEM_NUM_TAIL = r"\d{1,3}(?![\w/]|[.,]\d)"
+_ITEM_NUM = r"(?<![\w.,/-])" + _ITEM_NUM_TAIL
+# перечень — через запятую и через «и» («2 и 3 — …», прогон TEAMTB-202612044, 04.12)
+_ITEM_LIST = (_ITEM_NUM + r"(?:\s*(?:[–—]|-)\s*" + _ITEM_NUM_TAIL + r"|\s*,\s*" + _ITEM_NUM_TAIL
+              + r"|\s+и\s+" + _ITEM_NUM_TAIL + r")*")
+_ITEM_MARK_RE = re.compile(r"(?<!\w)(?:пп?\.|№)\s*(" + _ITEM_LIST + r")", re.I)
+# в начале фразы: начало текста, после «. ; : ! ?» с пробелом или после <br>; за списком —
+# разделитель «—», «–», « - », «.» перед пробелом или концом, «)» или «:»
+_ITEM_LEAD_RE = re.compile(r"(?:^|(?<=[.;:!?]\s)|(?<=<br>))\s*(" + _ITEM_LIST
+                           + r")\s*(?:[—–]|-(?=\s)|\.(?=\s|$)|\)|:)", re.I | re.M)
+_ITEM_PART_RE = re.compile(r"(\d{1,3})(?:\s*(?:[–—]|-)\s*(\d{1,3}))?")
+_FLAG_ITEM_RE = re.compile(r"^\W*feature-flag(?![\w-])", re.I)
+_FLAG_WORD_RE = re.compile(r"(?<![\w-])(?:feature-flag(?![\w-])|флаг(?:а|у|ом|е|и|ов|ам|ами|ах)?(?!\w))", re.I)
+
+
+def is_flag_item(question: str) -> bool:
+    """Пункт «Решений» о Feature-flag: текст вопроса (без разметки) начинается словом
+    «Feature-flag» (шаблон task.md: «**Feature-flag — <изменение>.** …»)."""
+    return bool(_FLAG_ITEM_RE.match(_Q_MD_LINK_RE.sub(r"\1", question)))
+
+
+def task_lines(task_text: str) -> Dict[str, str]:
+    """Строки раздела «Постановка (дословно)»: `T-<КЛЮЧ>-NN` → текст после шапки
+    «(дата, автор):»; строки-продолжения пункта списка подклеиваются."""
+    m = _TASK_VERBATIM_HEAD_RE.search(task_text or "")
+    if not m:
+        return {}
+    sect = task_text[m.end():]
+    nxt = re.search(r"^#{1,2}\s", sect, re.M)
+    if nxt:
+        sect = sect[:nxt.start()]
+    out: Dict[str, str] = {}
+    cur: Optional[str] = None
+    for ln in sect.splitlines():
+        lm = _TASK_LINE_RE.match(ln)
+        if lm:
+            cur = lm.group(1)
+            out[cur] = lm.group(2).strip()
+        elif cur and ln.strip() and ln[:1].isspace():
+            out[cur] += " " + ln.strip()
+        elif not ln.strip():
+            cur = None
+    return out
+
+
+def item_numbers(text: str) -> set:
+    """Номера пунктов в тексте строки постановки: число после «п.», «пп.», «№» или в начале
+    фразы перед разделителем («1 — …», «2. …», «3) …»), диапазон «1–6», «4—14», перечень
+    «1, 3, 5» и «2 и 3». Число внутри кода статуса, даты, суммы и идентификатора номером не считается."""
+    found: set = set()
+    for rx in (_ITEM_MARK_RE, _ITEM_LEAD_RE):
+        for m in rx.finditer(text):
+            for a, b in _ITEM_PART_RE.findall(m.group(1)):
+                lo = int(a)
+                hi = int(b) if b else lo
+                if lo <= hi <= lo + 200:
+                    found.update(range(lo, hi + 1))
+    return found
+
+
+def _item_no(cell: str) -> Optional[int]:
+    mm = re.match(r"^\s*(\d+)", cell or "")
+    return int(mm.group(1)) if mm else None
+
+
+def check_answers(task_text: str) -> List[str]:
+    """Сторож ответа аналитика: ответ пункта «Решений» и «Границ захода» ссылается на строку
+    постановки, которая подтверждает именно этот пункт. Строки нет в «Постановке
+    (дословно)» — замечание. Граница: в тексте строки слова «границы приняты» или номер
+    пункта. Решение: проверяется, только если на строку ссылаются два пункта решений и больше
+    — в ней номер каждого; единственное решение аналитик закрывает своими словами. Пустой
+    ответ и «—» (долг «открытый вопрос») не проверяются."""
+    if not task_text:
+        return []
+    lines = task_lines(task_text)
+    items = []   # (номер как в таблице, число или None, граница?, ссылки)
+    for k, (boundary, cells) in enumerate(_qa_rows(task_text), 1):
+        if len(cells) < 3:
+            continue
+        ans = cells[2].strip()
+        if not ans or ans.startswith("—"):
+            continue
+        refs = list(dict.fromkeys(_TASK_REF_RE.findall(ans)))
+        if not refs:
+            continue
+        label = cells[0].strip() or str(k)
+        items.append((label, _item_no(cells[0]), boundary, refs))
+    decisions_per_ref = Counter(r for _l, _n, b, refs in items if not b for r in refs)
+    out: List[str] = []
+    for label, num, boundary, refs in items:
+        for ref in refs:
+            if ref not in lines:
+                out.append(f"п. {label}: ответ ссылается на строку {ref}, её нет в «Постановке "
+                           "(дословно)» — запиши ответ аналитика строкой постановки дословно")
+                continue
+            text = lines[ref]
+            has_num = num is not None and num in item_numbers(text)
+            if boundary:
+                if not (_ACCEPTED_RE.search(text) or has_num):
+                    out.append(f"п. {label}: ответ ссылается на строку {ref}, в ней нет номера "
+                               "пункта и слов «границы приняты» — покажи пункт аналитику и получи ответ")
+            elif decisions_per_ref[ref] >= 2 and not has_num:
+                out.append(f"п. {label}: ответ ссылается на строку {ref}, на неё ссылаются "
+                           f"{decisions_per_ref[ref]} пункта решений, в ней нет номера пункта — "
+                           "покажи пункт аналитику и получи ответ")
+    return out
+
+
+def check_feature_flag(task_text: str) -> List[str]:
+    """Сторож решения о Feature-flag: в «Решениях» нет пункта, который начинается словом
+    «Feature-flag», и в «Постановке (дословно)» нет строки со словом «Feature-flag» или
+    «флаг» — замечание (норма канона: по каждому самостоятельному изменению аналитик называет
+    флаг или говорит «флаг не требуется»; умолчания нет)."""
+    if not task_text:
+        return []
+    if any(not b and len(c) >= 2 and is_flag_item(c[1]) for b, c in _qa_rows(task_text)):
+        return []
+    if any(_FLAG_WORD_RE.search(t) for t in task_lines(task_text).values()):
+        return []
+    return ["нет решения о Feature-flag: добавь в «Решения» пункт по образцу шаблона постановки; "
+            "имя флага не предлагай"]
 
 
 def collect_questions(task_text: Optional[str], matrix: dict) -> dict:
@@ -1213,7 +1364,25 @@ def check_report(report_text: str, repo: Optional[Path] = None, base: Optional[s
             #     причину; selfcheck по комплекту считает файлы, а не причины (прогон
             #     03.12, TEAMTB-202612031: «✗ 58 до и после» при новой причине ✗)
             notes.extend(_changed_form_growth_notes(Path(data["kit"]), data))
+            # 11. ответ аналитика и решение о Feature-flag по файлу постановки (прогон 12.12 на
+            #     слабой модели: границы закрыты строкой «Постановка верна.», флаг не спрошен);
+            #     флаг — только при непустой дельте карточек
+            notes.extend(_task_answer_notes(Path(data["kit"]), data))
     return notes
+
+
+def _task_answer_notes(kit: Path, data: dict) -> List[str]:
+    """--check, п. 11: сторож ответа (`check_answers`) и сторож решения о Feature-flag
+    (`check_feature_flag`) — по постановке задачи отчёта; флаг — если в дельте есть карточки."""
+    task = data.get("task") or ""
+    path = kit / "tasks" / f"{task}.md"
+    if not task or not path.is_file():
+        return []
+    text = path.read_text(encoding="utf-8", errors="replace")
+    out = check_answers(text)
+    if any(f["kind"] == "card" for f in data["files"]):
+        out += check_feature_flag(text)
+    return out
 
 
 def _created_form_notes(kit: Path, data: dict) -> List[str]:
@@ -1628,7 +1797,7 @@ def main() -> int:
             print(f"✗ постановка не найдена: tasks/{task_id}.md" + (f" ({err})" if err else ""))
             return 2
         task_text = path.read_text(encoding="utf-8", errors="replace")
-        notes = check_questions(task_text)
+        notes = check_questions(task_text) + check_answers(task_text) + check_feature_flag(task_text)
         text = render_questions(task_id, notes)
         if a.out is not None:
             a.out.parent.mkdir(parents=True, exist_ok=True)
