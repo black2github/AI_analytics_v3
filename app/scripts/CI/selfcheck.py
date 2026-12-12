@@ -110,6 +110,7 @@ try:
     from kitcheck.checks.call_contract_props import check_call_contract_props  # noqa: E402 — 13.11
     from kitcheck.checks.call_one_caller import check_call_one_caller  # noqa: E402 — 16.11
     from kitcheck.checks.intc_algorithms import check_intc_algorithms  # noqa: E402 — 13.11
+    from kitcheck.checks.attachments_trace import check_attachments_trace  # noqa: E402 — 12.12
     from kitcheck.checks.method_function_contour import check_method_function_contour  # noqa: E402 — 14.11
     from kitcheck.checks.function_placement import check_function_placement  # noqa: E402 — 15.11
     from kitcheck.checks.charset_names import check_charset_names  # noqa: E402 — 02.12
@@ -154,6 +155,7 @@ except ImportError:  # импорт пакетом app.scripts.CI (тесты)
     from .kitcheck.checks.call_contract_props import check_call_contract_props  # type: ignore  # noqa: E402
     from .kitcheck.checks.call_one_caller import check_call_one_caller  # type: ignore  # noqa: E402
     from .kitcheck.checks.intc_algorithms import check_intc_algorithms  # type: ignore  # noqa: E402
+    from .kitcheck.checks.attachments_trace import check_attachments_trace  # type: ignore  # noqa: E402
     from .kitcheck.checks.method_function_contour import check_method_function_contour  # type: ignore  # noqa: E402
     from .kitcheck.checks.function_placement import check_function_placement  # type: ignore  # noqa: E402
     from .kitcheck.checks.charset_names import check_charset_names  # type: ignore  # noqa: E402
@@ -1663,6 +1665,14 @@ def _kc_file_artifacts(ctx: "_KitCtx") -> Tuple[List[str], bool]:
     return report, all_ok
 
 
+def _kc_attachments_trace(ctx: "_KitCtx") -> Tuple[List[str], bool]:
+    """Вложение источника без следа в комплекте (attachments-block, правило 6; постановка
+    2026-12-12): только при --sources; одна строка ⚠ на комплект, перечень — в --out; строка
+    «не переносится» без причины — ⚠ с карточкой. Вердикт не меняет."""
+    rep, _ = _safe(lambda: (check_attachments_trace(ctx.docs, ctx.sources, ctx.idx), True))
+    return rep, True
+
+
 def _kc_structured_examples(ctx: "_KitCtx") -> Tuple[List[str], bool]:
     docs, idx = ctx.docs, ctx.idx
     report: List[str] = []
@@ -1756,6 +1766,7 @@ KIT_CHECKS: List[Check] = [
     Check("named_entity_links", _kc_named_entity_links, affects_verdict=False),
     Check("group_contours", _kc_group_contours, affects_verdict=False),
     Check("file_artifacts", _kc_file_artifacts, affects_verdict=True),
+    Check("attachments_trace", _kc_attachments_trace, affects_verdict=False),
     Check("structured_examples", _kc_structured_examples, affects_verdict=True),
     Check("relative_links", _kc_relative_links, affects_verdict=True),
     Check("link_anchors_and_ids", _kc_link_anchors_and_ids, affects_verdict=False),

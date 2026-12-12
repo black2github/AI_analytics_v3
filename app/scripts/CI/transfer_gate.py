@@ -1804,6 +1804,11 @@ def run_selfcheck(gate: Gate, staged: Path, sources: Optional[Path],
                 # internal-contracts.md, function.md, 14.11.2026): строка с числом пар, без
                 # блокировки; перечень — в --out selfcheck
                 gate.add("⚠", crit, st[1:].strip(), check="контур функции метода")
+            elif not s.startswith(" ") and st.startswith("⚠ вложения источника"):
+                # сторож «вложение источника без следа в комплекте» (шаблон attachments-block.md,
+                # правило 6; 12.12.2026): сводная строка и строки «не переносится» без причины —
+                # предупреждение, в блокеры не входит; перечень — в --out selfcheck
+                gate.add("⚠", crit, st[1:].strip(), check="вложения источника без следа")
     total = next((ln for ln in report if ln.startswith("ИТОГО")), "")
     mode = ("полный профиль" if strict else "командный профиль") + (
         f", источники {sources.as_posix()}" if sources else ", БЕЗ источников")

@@ -20,6 +20,7 @@ MIGRATION = (
     "raw_oracle.py",
     "kitcheck/checks/source_profile.py",
     "kitcheck/checks/card_deviation.py",
+    "kitcheck/checks/attachments_trace.py",  # сторож «вложение источника без следа», 12.12
 )
 
 
