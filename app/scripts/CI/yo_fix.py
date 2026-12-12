@@ -315,7 +315,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="Исправление буквы «ё» ядром платформы AI Factory")
     ap.add_argument("--docs", required=True, type=Path, help="корень комплекта (как --src/--docs гейта)")
     ap.add_argument("--layout", type=Path, default=None,
-                    help="docs-kit-layout.yaml проекта (каталоги людей) — как у гейта")
+                    help="docs-structure.yaml проекта (каталоги людей; прежнее имя — "
+                         "docs-kit-layout.yaml) — как у гейта")
     ap.add_argument("--fix", action="store_true", help="исправить находки вне кавычек")
     ap.add_argument("--quoted", action="store_true", help="с --fix — исправить и внутри кавычек")
     ap.add_argument("--report", type=Path, default=None, help="записать перечень в markdown-файл")

@@ -374,6 +374,33 @@ def in_dot_dir(p: Path, docs: Path) -> bool:
         return False
     return any(part.startswith(".") for part in rel.parts[:-1])
 
+# Каталоги людей (К-03, 12.12; норма платформы AI Factory — docs-structure.md/.yaml, human_dirs):
+# `bpm/` — схемы сквозных бизнес-процессов (Visio) в корне комплекта, `tech_docs/` — руководства по
+# сервисам в корне репозитория. Файлы в них правят люди: утилиты канона их не проверяют и не
+# считают — ни сторожа карточек, ни ссылки, ни матрица, ни типы документов, ни покрытие. Место —
+# как у human_owned скрипта платформы: первый сегмент пути от корня комплекта (у комплекта в
+# корне репозитория это и корень репозитория); вложенный каталог с тем же именем — обычный.
+HUMAN_DIRS: Tuple[str, ...] = ("bpm", "tech_docs")
+# Заглушка сборки платформы (шаг Stub_check требует файл .java или .js в репозитории только с
+# Markdown): штатна по ИМЕНИ в корне репозитория; рабочий скрипт .js остаётся посторонним
+BUILD_STUBS: Tuple[str, ...] = ("HelloWorld.java", "HelloWorld.js")
+
+
+def in_human_dir(p: Path, docs: Path) -> bool:
+    """Файл в каталоге людей (`bpm/`, `tech_docs/`) в корне комплекта."""
+    try:
+        rel = p.relative_to(docs)
+    except ValueError:
+        return False
+    return len(rel.parts) >= 2 and rel.parts[0] in HUMAN_DIRS
+
+
+def is_signed_fields_card(p: Path) -> bool:
+    """README.md папки состава подписываемых полей `data-model/signed-fields/sf-…/` (решение
+    платформы adr/004, К-03 п. 7): карточка СПП с id, а не навигационный реестр каталога."""
+    return (p.name.lower() == "readme.md" and p.parent.parent.name == "signed-fields")
+
+
 # Каталоги выгрузки внутри комплекта (пакет П3 ОНБ-В, п. 1, 2026-11-09): у комплекта в корне
 # репозитория (`--docs .`) рядом с `srs/` лежат каталог выгрузки (`--sources`, у ОНБ-В —
 # `confluence/`) и `sources/` (профиль источников, внешние источники). Страницы выгрузки и
@@ -419,12 +446,13 @@ def is_migration_service_file(name: str) -> bool:
 
 def _kit_md(docs: Path):
     """Документы комплекта для обходов сторожей — без постановок `tasks/`, точечных
-    каталогов и каталогов выгрузки внутри комплекта (`in_sources_dir`). Часть вне контура
+    каталогов, каталогов людей (`in_human_dir`) и каталогов выгрузки внутри комплекта
+    (`in_sources_dir`). Часть вне контура
     Экосистемы — обычная часть `docs/srs/<слаг>/`: путь её не выделяет, признак читается из
     разметки профиля источников (source_profile)."""
     return [p for p in sorted(docs.rglob("*.md"))
             if not is_task_file(p, docs) and not in_dot_dir(p, docs)
-            and not in_sources_dir(p, docs)]
+            and not in_sources_dir(p, docs) and not in_human_dir(p, docs)]
 
 def gitlab_slug(heading: str) -> str:
     """Якорь заголовка, как его строит GitLab: нижний регистр, без

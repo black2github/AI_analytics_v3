@@ -327,10 +327,12 @@ def check_readme_legend(docs: Path, card_ids: Dict[Path, str]) -> List[str]:
 # комплекта, не из словаря (условие постановщика 19.11). Тип вне набора, не описанный, — отказ
 # гейта; описанный — исключение к согласованию (i); тип из набора, не описанный, — ⚠. В selfcheck —
 # ⚠ (вердикт не меняется).
+# feature-flag — файл srs/feature-flags.md (К-03, 12.12; docs-ids-and-links.md платформы, «Поле
+# type»); platform-function платформа в существующих комплектах читает как есть — остаётся
 PLATFORM_TYPES = frozenset({
     "vision", "glossary", "feature", "use-case", "business-rules", "process", "data-model",
     "function", "screen-form", "control", "print-form", "contract-call", "notification", "rbac",
-    "platform-function", "external-integration"})
+    "feature-flag", "platform-function", "external-integration"})
 
 
 def doc_types(files, readme_text: str) -> Dict[str, dict]:

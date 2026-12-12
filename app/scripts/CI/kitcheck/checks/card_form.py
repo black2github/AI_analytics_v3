@@ -694,7 +694,9 @@ def _fc_figma_mockups(fx: "_FileCtx") -> Tuple[List[str], bool]:
     return report, ok
 
 
-_GLOSSARY_TYPE_RE = re.compile(r"^type:\s*['\"]?glossary['\"]?\s*$", re.M)
+# glossary и rbac: выноску предписывает шаблон типа (glossary — «Полный справочник … — в …»,
+# решение владельца канона 2026-10-30; rbac — «Как читать таблицы», К-03 12.12)
+_GLOSSARY_TYPE_RE = re.compile(r"^type:\s*['\"]?(?:glossary|rbac)['\"]?\s*$", re.M)
 
 
 def _fc_blockquote_indented_code(fx: "_FileCtx") -> Tuple[List[str], bool]:
@@ -712,8 +714,9 @@ def _fc_blockquote_indented_code(fx: "_FileCtx") -> Tuple[List[str], bool]:
     _code = code_line_flags(lines)
     # глоссарий: выноску-делегирование «> Полный справочник … — в …»
     # предписывает шаблон glossary.md (решение владельца канона
-    # 2026-10-30) — сторож выносок к type: glossary не применяется;
-    # отступные код-блоки сторожатся по-прежнему
+    # 2026-10-30) — сторож выносок к type: glossary не применяется; так же
+    # к type: rbac — шаблон rbac.md предписывает выноску «Как читать таблицы»
+    # (К-03, 12.12); отступные код-блоки сторожатся по-прежнему
     _bq = (0 if _GLOSSARY_TYPE_RE.search(_fm_head(fx.text)) else
            sum(1 for ln, code in zip(lines, _code)
                if not code and ln.lstrip().startswith(">")))

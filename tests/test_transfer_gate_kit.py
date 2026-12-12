@@ -34,10 +34,12 @@ def _has(lines, prefix):
 # ---------------------------------------------------------------- П9
 
 def _with_flag(tmp_path: Path, readme: str = _README) -> Path:
+    # тип вне закрытого набора платформы — agent (тип канона миграции); прежний пример
+    # feature-flag с К-03 (12.12) в наборе платформы
     src = make_src(tmp_path, matrix=_MATRIX.replace(
-        "| VIS-001 |", "| FF-001 | Флаг | `srs/feature-flag/ff-001.md` |\n| VIS-001 |"))
-    _w(src / "docs/srs/feature-flag/ff-001.md",
-       "---\nid: FF-001\ntitle: 'Флаг'\ntype: feature-flag\nservice: X\n---\n# Флаг\n")
+        "| VIS-001 |", "| AGT-001 | Агент | `srs/agent/agt-001.md` |\n| VIS-001 |"))
+    _w(src / "docs/srs/agent/agt-001.md",
+       "---\nid: AGT-001\ntitle: 'Агент'\ntype: agent\nservice: X\n---\n# Агент\n")
     _w(src / "docs/README.md", readme)
     return src
 
@@ -45,25 +47,25 @@ def _with_flag(tmp_path: Path, readme: str = _README) -> Path:
 def test_outside_type_not_described_blocks(tmp_path):
     lines, ready, _ = _run(_with_flag(tmp_path))
     assert not ready and _has(lines, "✗ [TRF-04] типы вне закрытого набора платформы не описаны в "
-                                     "README комплекта: feature-flag ×1 (FF)"), "\n".join(lines)
+                                     "README комплекта: agent ×1 (AGT)"), "\n".join(lines)
 
 
 def test_outside_type_described_by_kit_prefix_is_info(tmp_path):
-    readme = _README.replace("| **FUN** | Функция |", "| **FUN** | Функция |\n| **FF** | Фича-флаг |")
+    readme = _README.replace("| **FUN** | Функция |", "| **FUN** | Функция |\n| **AGT** | Агент |")
     lines, ready, _ = _run(_with_flag(tmp_path, readme))
-    assert _has(lines, "i [TRF-04] типы вне закрытого набора платформы: feature-flag ×1 — объявлены"), \
+    assert _has(lines, "i [TRF-04] типы вне закрытого набора платформы: agent ×1 — объявлены"), \
         "\n".join(lines)
     assert not _has(lines, "✗ [TRF-04]")
 
 
 def test_outside_type_described_by_token_is_info(tmp_path):
-    readme = _README.replace("### Поля frontmatter", "Тип `feature-flag` — фича-флаг.\n\n### Поля frontmatter")
+    readme = _README.replace("### Поля frontmatter", "Тип `agent` — агент.\n\n### Поля frontmatter")
     lines, _r, _d = _run(_with_flag(tmp_path, readme))
-    assert _has(lines, "i [TRF-04] типы вне закрытого набора платформы: feature-flag ×1 — объявлены")
+    assert _has(lines, "i [TRF-04] типы вне закрытого набора платформы: agent ×1 — объявлены")
 
 
 def test_description_outside_legend_not_counted(tmp_path):
-    readme = _README + "\n| **FF** | Фича-флаг |\n"  # в разделе «Разделы», не в «Условных обозначениях»
+    readme = _README + "\n| **AGT** | Агент |\n"  # в разделе «Разделы», не в «Условных обозначениях»
     lines, _r, _d = _run(_with_flag(tmp_path, readme))
     assert _has(lines, "✗ [TRF-04] типы вне закрытого набора платформы не описаны")
 

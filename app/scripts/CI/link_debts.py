@@ -68,7 +68,7 @@ from typing import Dict, List, Optional, Tuple
 try:
     from kitcheck import fs as _fs  # noqa: E402
     from kitcheck.fence import code_flags as fence_code_flags, issues as fence_issues  # noqa: E402
-    from kitcheck.md import blank_code, split_cells, stray_table_lines  # noqa: E402
+    from kitcheck.md import blank_code, in_human_dir, split_cells, stray_table_lines  # noqa: E402
     from kitcheck.checks.review_guards import (  # noqa: E402
         OQ_CLOSE_FORM_SINCE, OQ_ENTRY_RE, oq_close_ref, oq_closed_new_form, oq_status_class,
         oq_statuses)
@@ -77,7 +77,7 @@ try:
 except ImportError:  # импорт пакетом app.scripts.CI (тесты)
     from .kitcheck import fs as _fs  # type: ignore  # noqa: E402
     from .kitcheck.fence import code_flags as fence_code_flags, issues as fence_issues  # type: ignore  # noqa: E402
-    from .kitcheck.md import blank_code, split_cells, stray_table_lines  # type: ignore  # noqa: E402
+    from .kitcheck.md import blank_code, in_human_dir, split_cells, stray_table_lines  # type: ignore  # noqa: E402
     from .kitcheck.checks.review_guards import (  # type: ignore  # noqa: E402
         OQ_CLOSE_FORM_SINCE, OQ_ENTRY_RE, oq_close_ref, oq_closed_new_form, oq_status_class,
         oq_statuses)
@@ -819,6 +819,8 @@ def check(matrix_path: Path, docs_root: Path,
     # титулы и типы существующих артефактов комплекта
     titles: Dict[Path, str] = {}
     for p in docs_root.rglob("*.md"):
+        if in_human_dir(p, docs_root):
+            continue  # каталоги людей (К-03) — не артефакты комплекта, целью долга не бывают
         t = _doc_title(p)
         if t:
             titles[p] = _norm(t)
@@ -1239,7 +1241,7 @@ def check_config_params(docs_root: Path,
               if matrix_path.is_file() else "")
     missing: Dict[str, List[str]] = {}
     for p in docs_root.rglob("*.md"):
-        if "data-model" in p.parts:
+        if "data-model" in p.parts or in_human_dir(p, docs_root):
             continue
         text = _fs.read_text(p, encoding="utf-8", errors="replace")
         for m in _PARAM_MENTION_RE.finditer(text):

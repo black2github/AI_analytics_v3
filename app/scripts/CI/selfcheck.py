@@ -59,12 +59,14 @@ try:
     from kitcheck.md import (  # noqa: E402,F401 — примитивы markdown (этап 1б); имена
         _MD_LINK_RE, _PID_RE, _anchors_of, _kit_md,  # сохраняются в selfcheck для
         gitlab_slug, in_dot_dir, in_sources_dir, is_task_file, set_source_dirs,  # утилит и тестов, которые зовут их
+        in_human_dir, HUMAN_DIRS, BUILD_STUBS,
         page_ids, read_frontmatter, table_cells, is_fence, FENCE_BOTH,  # как selfcheck.*
         FENCE_BACKTICK, frontmatter_end, frontmatter_split)
 except ImportError:  # импорт пакетом app.scripts.CI (тесты)
     from .kitcheck.md import (  # type: ignore  # noqa: E402,F401
         _MD_LINK_RE, _PID_RE, _anchors_of, _kit_md,
         gitlab_slug, in_dot_dir, in_sources_dir, is_task_file, set_source_dirs,
+        in_human_dir, HUMAN_DIRS, BUILD_STUBS,
         page_ids, read_frontmatter, table_cells, is_fence, FENCE_BOTH,
         FENCE_BACKTICK, frontmatter_end, frontmatter_split)
 try:
@@ -459,11 +461,21 @@ def _run_impl(docs: Path, sources: Optional[Path],
         report.append("i каталоги выгрузки внутри комплекта — вне сверки (страницы выгрузки и "
                       "профиль источников не документы комплекта): "
                       + ", ".join(f"{k}/ ({v})" for k, v in sorted(src_skipped.items())))
+    # каталоги людей (К-03, норма платформы human_dirs): вне обхода, число файлов — строкой i
+    human_skipped: Dict[str, int] = {}
+    for top in HUMAN_DIRS:
+        n = sum(1 for p in (docs / top).rglob("*") if p.is_file()) if (docs / top).is_dir() else 0
+        if n:
+            human_skipped[top] = n
+    if human_skipped:
+        report.append("i каталоги людей — вне сверки (файлы правят люди, норма платформы "
+                      "human_dirs): " + ", ".join(f"{k}/ (файлов {v})"
+                                                for k, v in sorted(human_skipped.items())))
     for p in sorted(docs.rglob("*.md")):
         rel = p.relative_to(docs)
         if in_dot_dir(p, docs):
             continue
-        if in_sources_dir(p, docs):
+        if in_sources_dir(p, docs) or in_human_dir(p, docs):
             continue
         if is_task_file(p, docs):
             # строка-сигнал без счётчика: постановка — источник правок,
@@ -842,8 +854,10 @@ def _kc_repo_root(ctx: "_KitCtx") -> Tuple[List[str], bool]:
     # каталог НФТ читается как посторонний.
     # tasks/ — постановки задач forward-режима «изменение по постановке»
     # (решение 2026-10-15): штатный каталог целевого docs-репозитория
+    # bpm/, tech_docs/ — каталоги людей платформы (К-03, human_dirs): bpm/ — в корне комплекта,
+    # tech_docs/ — в корне репозитория
     _ok_dirs = {"docs", "sources", "sandbox", "prompts", ".git", "brd", "srs",
-                "nfr", "tasks", _docs_r.name}
+                "nfr", "tasks", _docs_r.name, *HUMAN_DIRS}
     # корень домена: каталоги сервисов из таблицы корневого README законны
     # (решение владельца 2026-10-11); domain-vision.md и glossary.md —
     # markdown, он разрешён и так
@@ -866,8 +880,12 @@ def _kc_repo_root(ctx: "_KitCtx") -> Tuple[List[str], bool]:
             report.append(f"⚠ корень репозитория: комплект {_kit}/ объявлен в профиле источников "
                           "(строка «комплект …» таблицы «Разметка подсервисов»), каталога нет — "
                           "объявление без комплекта")
-    # штатные не-markdown файлы GitLab-репозитория комплекта
-    _ok_files = {"CODEOWNERS", "gpb-manifest.json"}
+    # штатные не-markdown файлы GitLab-репозитория комплекта; заглушка сборки платформы —
+    # по имени (К-03): рабочий скрипт того же расширения остаётся посторонним
+    _ok_files = {"CODEOWNERS", "gpb-manifest.json", *BUILD_STUBS}
+    for _stub in BUILD_STUBS:
+        if (root / _stub).is_file():
+            report.append(f"i заглушка сборки платформы: {_stub}")
     if sources is not None:
         # каталог выгрузки задаётся аргументом и не обязан зваться
         # «sources» — если он внутри корня, его вершина легитимна
@@ -892,7 +910,8 @@ def _kc_repo_root(ctx: "_KitCtx") -> Tuple[List[str], bool]:
         report.append(
             f"✗ корень репозитория: посторонние файлы ×{len(junk)} "
             f"({', '.join(junk[:8])}) — в корне только штатные каталоги "
-            "(docs/sources/sandbox/prompts/nfr/tasks) и markdown; рабочие скрипты и кэши "
+            "(docs/sources/sandbox/prompts/nfr/tasks, каталоги людей bpm/ и tech_docs/), "
+            "заглушка сборки HelloWorld.java/HelloWorld.js и markdown; рабочие скрипты и кэши "
             "недопустимы (скрипты, изменяющие файлы комплекта, запрещены "
             "вовсе; read-only анализ — в sandbox)")
     return report, all_ok

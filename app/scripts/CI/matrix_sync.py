@@ -85,11 +85,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import selfcheck as scx  # noqa: E402
 try:
     from kitcheck.md import (  # noqa: E402
-        code_line_flags, is_migration_service_file, table_cells)
+        code_line_flags, is_migration_service_file, is_signed_fields_card, table_cells)
     from kitcheck.checks.method_function_contour import find_pairs  # noqa: E402
 except ImportError:  # импорт пакетом app.scripts.CI (тесты)
     from .kitcheck.md import (  # type: ignore  # noqa: E402
-        code_line_flags, is_migration_service_file, table_cells)
+        code_line_flags, is_migration_service_file, is_signed_fields_card, table_cells)
     from .kitcheck.checks.method_function_contour import find_pairs  # type: ignore  # noqa: E402
 
 MATRIX = "traceability-matrix.md"
@@ -109,6 +109,13 @@ TEMPLATE: List[Tuple[str, str, Optional[List[str]]]] = [
 ]
 SECTION_TITLE = {k: t for k, t, _ in TEMPLATE}
 SECTION_COLS = {k: c for k, _, c in TEMPLATE}
+# Четвёртая колонка «Реестра ID» (К-03, 12.12; инструкция платформы о Feature-flag): у комплекта с
+# флагами реестр может нести «Ссылка на внешний репозиторий» — у строки EXT-FLAG ссылка на карточку
+# владельца, у остальных «—». Матрица без неё верна (шаблон канона — три колонки); --write колонку
+# и её значения сохраняет, в новые строки пишет «—», сам колонку не добавляет и не удаляет.
+REGISTRY_EXT_COL = "Ссылка на внешний репозиторий"
+# название строки реестра файла srs/feature-flags.md (FLAG-000): у файла нет title и H1
+FLAG_FILE_NAME = "Файл Feature-flag"
 
 # Колонки покрытия: ключ колонки → префиксы ID
 COL_PREFIXES = {
@@ -172,7 +179,16 @@ def part_name(title: str, h1: str, base_title: str, base_h1: str) -> str:
 
 
 def id_prefix(i: str) -> str:
+    # EXT-FLAG — ссылка на Feature-flag другого сервиса (К-03), не запись EXT справочника:
+    # распознаётся раньше EXT
+    if i.startswith("EXT-FLAG-"):
+        return "EXT-FLAG"
     return i.split("-", 1)[0]
+
+
+def registry_ext(sec: "Section") -> bool:
+    """«Реестр ID» несёт четвёртую колонку платформы «Ссылка на внешний репозиторий»."""
+    return sec.key == "registry" and sec.header == SECTION_COLS["registry"] + [REGISTRY_EXT_COL]
 
 
 def scr_base(i: str) -> str:
@@ -262,7 +278,8 @@ def _cell_quote(cell: str, limit: int = 60) -> str:
 
 
 def _is_registry_file(p: Path) -> bool:
-    return p.name.lower() == "readme.md"
+    # README папки СПП с id — карточка состава (К-03 п. 7), не реестр
+    return p.name.lower() == "readme.md" and not is_signed_fields_card(p)
 
 
 # ---------------------------------------------------------------- матрица
@@ -368,7 +385,8 @@ def structure_findings(sections: List[Section]) -> List[Tuple[str, str]]:
             issues.append((BLOCK, f"имя раздела «{s.title}» — по шаблону "
                                   f"«{SECTION_TITLE[s.key]}»"))
         cols = SECTION_COLS.get(s.key)
-        if cols and s.header and s.header != cols and not missing_template_columns(s):
+        if (cols and s.header and s.header != cols and not missing_template_columns(s)
+                and not registry_ext(s)):
             issues.append((BLOCK, f"колонки «{s.title}»: {' | '.join(s.header)} — по шаблону "
                                   f"{' | '.join(cols)}"))
         if cols and len(s.tables) != 1:
@@ -432,8 +450,12 @@ class Kit:
                 h1 = re.sub(r"^" + re.escape(fid) + r"\.?\s*", "", h1)
                 self.h1[fid] = h1
                 self.title_of[fid] = title
-                self.fm[fid] = (p.relative_to(docs).as_posix(), title or h1,
-                                str(fms[p].get("type", "")).strip("'\""))
+                typ = str(fms[p].get("type", "")).strip("'\"")
+                # файл Feature-flag (К-03 п. 8): ни title, ни H1 — название строки реестра по
+                # шаблону канона и инструкции платформы
+                if typ == "feature-flag" and not (title or h1):
+                    h1 = FLAG_FILE_NAME
+                self.fm[fid] = (p.relative_to(docs).as_posix(), title or h1, typ)
                 # README-реестр — навигация; README контролей (CTL-000) — документ
                 if _is_registry_file(p) and self.fm[fid][2] != "control":
                     self.registry_ids.add(fid)
@@ -903,6 +925,8 @@ def _old_rows(sec: Section, lines: List[str],
 
 def build_registry(sec: Section, lines: List[str], kit: Kit) -> List[str]:
     derived = kit.derived_registry()
+    ext = registry_ext(sec)
+    ncols = len(SECTION_COLS["registry"]) + (1 if ext else 0)
     manual: Dict[str, str] = {}
     old_name: Dict[str, str] = {}
     t0, t1 = sec.tables[0]
@@ -912,7 +936,8 @@ def build_registry(sec: Section, lines: List[str], kit: Kit) -> List[str]:
         i = _first_id(cells[0], doc_ids) if cells else ""
         if i and len(cells) > 1:
             old_name[i] = cells[1]
-        if i and i not in derived and _file_cell(cells[-1]) in ("—", "-", ""):
+        if i and i not in derived and _file_cell(cells[min(2, len(cells) - 1)]
+                                                 if ext else cells[-1]) in ("—", "-", ""):
             manual[i] = ln.rstrip()
     # Неизменённое не перезаписывается: ячейка остаётся, если факт тот же —
     # название совпадает без учёта тега, файл тот же (якорь допустим).
@@ -928,7 +953,7 @@ def build_registry(sec: Section, lines: List[str], kit: Kit) -> List[str]:
         # таблицы бизнес-правил); существующее название не трогается
         nm = _esc(_MD_LINK_TEXT_RE.sub(r"\1", name))
         fl = f"`{rel}`"
-        if o and len(o) == len(SECTION_COLS["registry"]):
+        if o and len(o) == ncols:
             # существующее название остаётся, если это title или H1 документа;
             # у внутреннего ID (заголовок, строка таблицы) — всегда
             if i in kit.defs or _same_name(o[1], name) or _same_name(o[1], kit.h1.get(i, "")):
@@ -939,7 +964,7 @@ def build_registry(sec: Section, lines: List[str], kit: Kit) -> List[str]:
                 fl = o[2]
         elif i in kit.table_defs and i in old_name:
             nm = old_name[i]
-        cells[i] = [i, nm, fl]
+        cells[i] = [i, nm, fl] + ([o[3] if o and len(o) == ncols else "—"] if ext else [])
     # допуск без тега — пока название уникально: «[КК_ВК] Текст Согласия №1» и
     # «[КК_БК] Текст Согласия №1» различает только тег — тогда ставится title
     seen: Dict[str, int] = {}
@@ -950,7 +975,8 @@ def build_registry(sec: Section, lines: List[str], kit: Kit) -> List[str]:
             cells[i][1] = _esc(derived[i][1])
     rows = {i: _row(c) for i, c in cells.items()}
     rows.update(manual)
-    return _table(SECTION_COLS["registry"], [rows[i] for i in sorted(rows, key=id_sort_key)])
+    return _table(sec.header if ext else SECTION_COLS["registry"],
+                  [rows[i] for i in sorted(rows, key=id_sort_key)])
 
 
 def build_coverage(sec: Section, lines: List[str], kit: Kit, key: str) -> List[str]:

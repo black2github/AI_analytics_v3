@@ -142,7 +142,8 @@
 #   --validator <путь>  скрипт валидатора платформы (по умолчанию копия
 #                       рядом: platform/scripts/validate_analytics_docs.py)
 #   --layout <yaml>     машинная раскладка комплекта для валидатора
-#                       (docs-kit-layout.yaml проекта); без ключа —
+#                       (docs-structure.yaml проекта; прежнее имя у платформы —
+#                       docs-kit-layout.yaml); без ключа —
 #                       умолчания валидатора, совпадающие с раскладкой ЭКО
 #   --no-validator      не запускать валидатор платформы (половина гейта
 #                       отключена осознанно; в отчёте это отмечается)
@@ -242,7 +243,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import selfcheck as sc  # noqa: E402
 import link_debts as ld  # noqa: E402
 import matrix_sync as ms  # noqa: E402
-from kitcheck.md import MIGRATION_SERVICE_NAMES, MIGRATION_SERVICE_SUFFIXES  # noqa: E402
+from kitcheck.md import (MIGRATION_SERVICE_NAMES, MIGRATION_SERVICE_SUFFIXES,  # noqa: E402
+                         BUILD_STUBS, HUMAN_DIRS, in_human_dir)
 from kitcheck.checks.matrix import api_coverage, api_coverage_lines  # noqa: E402
 from kitcheck.checks.brd import (  # noqa: E402
     brd_gates_lines, brd_layer, brd_layer_lines, layer_links, layer_links_lines)
@@ -444,7 +446,7 @@ _AFTER_STEP_DOWNGRADE = (
 # корень целевой раскладки (лёгкий режим, Д-49): штатные каталоги комплекта в корне
 # репозитория документации. api/ — отдельный блокер TRF-03, здесь не дублируется; служебные
 # каталоги вложений (files/, img/ …) — как у карточек корня
-_TARGET_ROOT_DIRS = {"brd", "srs", "nfr", "tasks", "api"} | _SERVICE_DIRS
+_TARGET_ROOT_DIRS = {"brd", "srs", "nfr", "tasks", "api", *HUMAN_DIRS} | _SERVICE_DIRS
 
 
 def check_staged_root(gate: "Gate", staged: Path) -> None:
@@ -456,7 +458,8 @@ def check_staged_root(gate: "Gate", staged: Path) -> None:
         p.name + ("/" if p.is_dir() else "") for p in staged.iterdir()
         if not p.name.startswith(".")
         and ((p.is_dir() and p.name not in _TARGET_ROOT_DIRS)
-             or (p.is_file() and p.suffix.lower() not in (".md", ".markdown"))))
+             or (p.is_file() and p.suffix.lower() not in (".md", ".markdown")
+                 and p.name not in BUILD_STUBS)))
     if junk:
         gate.add("✗", "TRF-01", f"в корне целевой раскладки посторонние каталоги и файлы: "
                  f"{', '.join(junk[:8])}{'…' if len(junk) > 8 else ''} — в корне репозитория "
@@ -982,7 +985,9 @@ def check_transfer_conditions(gate: Gate, src_root: Path, docs: Path,
     # i «исключение к согласованию»; тип из набора, не описанный, — ⚠. «Описан» — токен типа в
     # «Условных обозначениях» либо объявленный ID-префикс его документов (префикс — из комплекта,
     # не из словаря); один дом с самопроверкой — ids_domain.doc_types
-    for mark, text in doc_types_lines(doc_types(sorted(staged.rglob("*.md")), rtext),
+    # каталоги людей (bpm/, tech_docs/ — К-03) правят люди: не типы, не реестры, не ссылки
+    kit_md = [f for f in sorted(staged.rglob("*.md")) if not in_human_dir(f, staged)]
+    for mark, text in doc_types_lines(doc_types(kit_md, rtext),
                                       readme=readme.is_file()):
         gate.add(mark, "TRF-04", text, check="типы документов")
     # П10: README — точка входа: ссылка на матрицу трассировки (SDLC-08); подраздел «Долги по
@@ -1000,7 +1005,7 @@ def check_transfer_conditions(gate: Gate, src_root: Path, docs: Path,
         gate.add(mark, "SDLC-02", text, check="внешний вызов → базовый контракт")
     # SDLC-08: каталоги карточек без README-реестра
     no_readme: List[str] = []
-    for d in sorted({f.parent for f in staged.rglob("*.md") if _fm(f).get("id")}):
+    for d in sorted({f.parent for f in kit_md if _fm(f).get("id")}):
         if d == staged or d.name in _SERVICE_DIRS:
             continue
         if not (d / "README.md").is_file():
@@ -1018,7 +1023,7 @@ def check_transfer_conditions(gate: Gate, src_root: Path, docs: Path,
     # гейт считал «рабочим» пример, который selfcheck видит невалидным), а прозу — как скаляр
     parse_txt: List[str] = []
     for f in staged.rglob("*.txt"):
-        if "examples" not in f.relative_to(staged).parts:
+        if "examples" not in f.relative_to(staged).parts or in_human_dir(f, staged):
             continue
         raw = f.read_bytes().lstrip(b"\xef\xbb\xbf")
         head = raw.lstrip()[:1]
@@ -1033,7 +1038,7 @@ def check_transfer_conditions(gate: Gate, src_root: Path, docs: Path,
                  check="структурные файлы")
     # CORE-09: внешние ссылки — доступность для платформы проверяется человеком
     hosts: Dict[str, int] = {}
-    for f in staged.rglob("*.md"):
+    for f in kit_md:
         text = f.read_text(encoding="utf-8", errors="replace")
         for u in _EXT_LINK_RE.findall(text):
             h = re.sub(r"^https?://([^/]+).*$", r"\1", u)
@@ -2296,7 +2301,8 @@ def main() -> int:
     ap.add_argument("--validator", type=Path, default=None,
                     help="скрипт валидатора платформы (по умолчанию копия рядом)")
     ap.add_argument("--layout", type=Path, default=None,
-                    help="docs-kit-layout.yaml проекта для валидатора")
+                    help="docs-structure.yaml проекта для валидатора (прежнее имя — "
+                         "docs-kit-layout.yaml)")
     ap.add_argument("--no-validator", action="store_true",
                     help="не запускать валидатор платформы (осознанно)")
     ap.add_argument("--yo", action="store_true",
