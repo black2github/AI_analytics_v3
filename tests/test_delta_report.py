@@ -778,6 +778,9 @@ def test_check_cli(tmp_path):
     repo = make_delta(make_repo(tmp_path))
     good = tmp_path / "rep" / "delta-ok.md"
     _w(good, _filled_report(repo))
+    # протокол гейта захода рядом с отчётом, новых блокеров нет (--check, п. 12)
+    _w(tmp_path / "rep" / "gate-ECO-123.md", "ИТОГ: NOT READY — блокеров 3 (новых 0)\n"
+       "относительно базы abcdef12: новых блокеров 0, прежних 3, ушло 0\n")
     r = _cli("--repo", str(repo), "--check", str(good))
     assert r.returncode == 0, r.stdout + r.stderr
     assert r.stdout.startswith("# Отчёт дельты `delta-ok.md` — проверка перед сдачей")

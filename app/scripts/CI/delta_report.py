@@ -87,6 +87,15 @@
 #      номер пункта, если на строку ссылаются два решения и больше); в «Решениях» есть
 #      пункт «Feature-flag …» или в постановке — строка со словом «Feature-flag» / «флаг»
 #      (в `--check` — только при карточках в дельте). Замечания, код 0.
+#  10. Порог гейта в `--check` (прогон change на слабой модели 13.12: гейт ответил
+#      «новых блокеров 1», агент назвал блокер в отчёте и сдал заход, `--check`
+#      ответил OK): для захода по постановке читается протокол гейта
+#      `gate-<JIRA-ID>.md` из папки отчёта дельты (файл `--report` гейта). Замечания:
+#      протокола нет; в нём нет строки «относительно базы …» (гейт без `--base`);
+#      новых блокеров больше нуля — со строками «новый: …» протокола; протокол
+#      старше файла дельты рабочего дерева (кроме `tasks/`). Гейт из `--check` не
+#      запускается; заход по выгрузке (без постановки) пунктом не проверяется.
+#      Замечания, код 0.
 #
 # ОГРАНИЧИТЕЛИ. Утилита read-only: в репозитории ничего не меняет, пишет в
 # stdout и/или в файл `--out`. Это вход для человека, не гейт: замечания
@@ -112,7 +121,8 @@
 #                    и при замечаниях (замечание, не гейт), код 2 — постановки нет
 #   --check <файл.md>  ПЕРЕД СДАЧЕЙ: проверка заполненного отчёта дельты (сторож
 #                    `check_report`) и его свежести против дельты рабочего дерева
-#                    `--repo` (`--base`, `--task` — как у сборки); код 0 и при
+#                    `--repo` (`--base`, `--task` — как у сборки); рядом с отчётом
+#                    читается протокол гейта `gate-<JIRA-ID>.md` (п. 10); код 0 и при
 #                    замечаниях, код 2 — файла нет
 #
 # Код выхода: 0 — отчёт собран; 2 — собрать нельзя (не git-репозиторий,
@@ -1274,14 +1284,15 @@ def _report_sections(text: str) -> Dict[str, str]:
 
 
 def check_report(report_text: str, repo: Optional[Path] = None, base: Optional[str] = None,
-                 task: Optional[str] = None) -> List[str]:
+                 task: Optional[str] = None, report_path: Optional[Path] = None) -> List[str]:
     """Сторож заполненного отчёта дельты перед сдачей в описание MR. Проверяет
     то, что агент обязан дописать после сборки прибором (шаблон канона
     `_meta/templates/delta-report.md`), и свежесть отчёта: `repo` задан —
     дельта рабочего дерева собирается заново и файлы, которых нет в разделе
     «Изменённые файлы», — замечание (отчёт собран до части правок, живой прогон
     27.10: «матрица не изменена» при изменённой матрице). Замечания — строки;
-    код выхода не меняют."""
+    код выхода не меняют. `report_path` — путь отчёта: рядом с ним ищется протокол гейта
+    (п. 12); без него пункт не проверяется."""
     notes: List[str] = []
     secs = _report_sections(report_text)
     if not _REPORT_TITLE_RE.search(report_text) or "Факты и происхождение" not in secs:
@@ -1368,7 +1379,75 @@ def check_report(report_text: str, repo: Optional[Path] = None, base: Optional[s
             #     слабой модели: границы закрыты строкой «Постановка верна.», флаг не спрошен);
             #     флаг — только при непустой дельте карточек
             notes.extend(_task_answer_notes(Path(data["kit"]), data))
+            # 12. порог гейта: протокол gate-<JIRA-ID>.md рядом с отчётом — есть, прогнан с
+            #     --base, новых блокеров нет, не старше правок комплекта (прогон 13.12 на слабой
+            #     модели: «новых блокеров 1» названо в отчёте, заход сдан, --check ответил OK)
+            if report_path is not None:
+                notes.extend(gate_protocol_notes(Path(report_path).resolve().parent, data))
     return notes
+
+
+# --- протокол гейта (--check, п. 12) --------------------------------------------------------
+# Строки под итогом протокола `--report` гейта (transfer_gate.base_lines): «относительно базы
+# <SHA>: новых блокеров M, прежних K, ушло L», под ней «   новый: …» (первые 20) и «   … ещё N»;
+# остановка до проверок — «относительно базы <ref>: база не прогонялась — …; новых блокеров M, …»;
+# сбой прогона базы — «✗ --base <ref>: … — сравнение с базой не выполнено».
+_GATE_BASE_RE = re.compile(r"^относительно базы\s+\S+?:.*?новых блокеров\s+(\d+)")
+_GATE_NEW_RE = re.compile(r"^\s+((?:новый:|… ещё \d+)\s.*?)\s*$")
+_GATE_BASE_ERR_RE = re.compile(r"^✗ --base .*сравнение с базой не выполнено.*$", re.M)
+GATE_LATER_SHOWN = 5
+
+
+def gate_protocol_name(task: str) -> str:
+    return f"gate-{task}.md"
+
+
+def gate_protocol_notes(report_dir: Path, data: dict) -> List[str]:
+    """--check, п. 12: протокол гейта захода `gate-<JIRA-ID>.md` в папке отчёта дельты.
+    Заход без постановки — пусто. Гейт не запускается: читается только файл."""
+    task = data.get("task") or ""
+    if not task:
+        return []
+    name = gate_protocol_name(task)
+    path = report_dir / name
+    if not path.is_file():
+        return [f"гейт не прогнан: нет протокола {name} рядом с отчётом — запусти "
+                "transfer_gate.py --src . --base <база> --report <путь>"]
+    out: List[str] = []
+    text = path.read_text(encoding="utf-8", errors="replace")
+    lines = text.splitlines()
+    idx = next((i for i, ln in enumerate(lines) if _GATE_BASE_RE.match(ln)), None)
+    if idx is None:
+        err = _GATE_BASE_ERR_RE.search(text)
+        out.append("гейт прогнан без --base: новые блокеры не отделены от прежних"
+                   + (f" (в протоколе: «{err.group(0)[:300]}»)" if err else ""))
+    else:
+        n_new = int(_GATE_BASE_RE.match(lines[idx]).group(1))
+        if n_new > 0:
+            listed: List[str] = []
+            for ln in lines[idx + 1:]:
+                m = _GATE_NEW_RE.match(ln)
+                if not m:
+                    break
+                listed.append(m.group(1))
+            out.append(f"новых блокеров гейта {n_new} — заход не сдаётся: исправь их и прогони "
+                       "гейт снова" + "".join(f"\n  {x}" for x in listed))
+    # протокол старше правок: файл дельты рабочего дерева (кроме tasks/) изменён позже
+    gate_mtime = path.stat().st_mtime
+    top = git_toplevel(Path(data["repo"])) or Path(data["repo"])
+    later: List[str] = []
+    for f in data.get("files", []):
+        if f["kind"] == "task" or f["action"] == "снят" or f["path"].startswith("tasks/"):
+            continue
+        fp = top / f["git_path"]
+        if fp.is_file() and fp.stat().st_mtime > gate_mtime:
+            later.append(f["path"])
+    if later:
+        shown = ", ".join(f"`{p}`" for p in later[:GATE_LATER_SHOWN])
+        more = f" и ещё {len(later) - GATE_LATER_SHOWN}" if len(later) > GATE_LATER_SHOWN else ""
+        out.append(f"гейт прогнан до последних правок — прогони снова (после протокола {name} "
+                   f"изменены: {shown}{more})")
+    return out
 
 
 def _task_answer_notes(kit: Path, data: dict) -> List[str]:
@@ -1750,8 +1829,9 @@ def main() -> int:
                          "замечаниях, код 2 — постановки нет; отчёт дельты не строится")
     ap.add_argument("--check", type=Path, default=None, metavar="ФАЙЛ.md",
                     help="ПЕРЕД СДАЧЕЙ: проверка заполненного отчёта дельты (происхождение "
-                         "фактов, «почему: …», «Проверки», замечания прибора) и его свежести "
-                         "против дельты --repo; код 0 и при замечаниях, код 2 — файла нет")
+                         "фактов, «почему: …», «Проверки», замечания прибора, протокол гейта "
+                         "gate-<JIRA-ID>.md рядом с отчётом) и его свежести против дельты --repo; "
+                         "код 0 и при замечаниях, код 2 — файла нет")
     a = ap.parse_args()
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     if a.check is not None:
@@ -1759,7 +1839,7 @@ def main() -> int:
             print(f"✗ отчёт дельты не найден: {a.check}")
             return 2
         report_text = a.check.read_text(encoding="utf-8", errors="replace")
-        notes = check_report(report_text, a.repo, a.base, a.task)
+        notes = check_report(report_text, a.repo, a.base, a.task, report_path=a.check)
         text = render_check(a.check, notes)
         if a.out is not None:
             a.out.parent.mkdir(parents=True, exist_ok=True)
