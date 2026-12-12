@@ -643,6 +643,37 @@ def baseline_delta(gate: "Gate", base: List[Tuple[str, str, str]]
     return new, sum(left.values())
 
 
+# --- снятие временных каталогов гейта (12.12.2026) ---------------------------------------
+# Сборка комплекта несёт .git валидатора, а git на Windows кладёт объекты с признаком «только
+# чтение»: shutil.rmtree(..., ignore_errors=True) их не снимал и молчал — в %TEMP% копились
+# каталоги transfer-gate-* (около 2260 за два месяца, свежие по 8 МБ). Признак снимается
+# обработчиком и удаление повторяется; не снялось — строка i с путём, не молчание.
+_TMP_LEFT = "i временный каталог гейта не снят: "
+
+
+def _rm_readonly(func, path, _exc) -> None:
+    import os
+    import stat
+    os.chmod(path, stat.S_IWRITE)
+    func(path)
+
+
+def remove_tree(path: Path) -> Optional[str]:
+    """Удалить каталог вместе с файлами «только чтение»; None — снят (или его не было),
+    иначе текст ошибки."""
+    path = Path(path)
+    if not path.exists():
+        return None
+    try:
+        if sys.version_info >= (3, 12):
+            shutil.rmtree(path, onexc=_rm_readonly)
+        else:  # pragma: no cover — onexc появился в 3.12
+            shutil.rmtree(path, onerror=_rm_readonly)
+    except OSError as e:
+        return f"{e.__class__.__name__}: {e}"[:200]
+    return None if not path.exists() else "каталог остался после удаления"
+
+
 # --- сравнение с базовым коммитом (--base, решение владельца 12.12.2026) -------------------
 # Гейт сам прогоняет базовый коммит текущим кодом прибора и текущим каноном (из коммита берётся
 # только комплект; выгрузка, опись, журнал вопросов, каталог сервисов и ключи — текущего прогона)
@@ -869,12 +900,30 @@ def run_base(src_root: Path, docs: Path, docs_name: str, ref: str, gate_args: di
     prefix = "" if prefix == "." else prefix
     tmp = Path(tempfile.mkdtemp(prefix="transfer-gate-base-"))
     wt = tmp / "w"
+    left: List[str] = []    # строки i о неснятых каталогах (прогона базы и самой копии)
+    res = _run_base_in(top_p, wt, sub, sha, prefix, docs, docs_name, gate_args, t0, left)
+    # копия временная и своя: снимается и при ошибке прогона
+    rc, _err = _git_text(top_p, "worktree", "remove", "--force", str(wt))
+    if rc != 0:
+        remove_tree(wt)
+        _git_text(top_p, "worktree", "prune")
+    err = remove_tree(tmp)
+    if err:
+        left.append(f"{_TMP_LEFT}{tmp} — {err}")
+    res["left"] = left
+    return res
+
+
+def _run_base_in(top_p: Path, wt: Path, sub: Path, sha: str, prefix: str, docs: Path,
+                 docs_name: str, gate_args: dict, t0: float, left: List[str]) -> dict:
+    """Тело run_base: рабочая копия, прогон, файлы после базы; снятие — в run_base."""
     try:
         rc, err = _git_text(top_p, "worktree", "add", "--detach", "--quiet", str(wt), sha)
         if rc != 0:
             return {"error": f"рабочая копия базы не создана: {err[:200]}"}
         sink: List[Gate] = []
-        run_gate(wt / sub, docs_name, _sink=sink, **gate_args)
+        blines, _r, _d = run_gate(wt / sub, docs_name, _sink=sink, **gate_args)
+        left.extend(ln for ln in blines if ln.startswith(_TMP_LEFT))
         rc, listing = _git_text(top_p, "ls-tree", "-r", "--name-only", sha, "--",
                                 prefix or ".")
         cut = len(prefix) + 1 if prefix else 0
@@ -891,19 +940,13 @@ def run_base(src_root: Path, docs: Path, docs_name: str, ref: str, gate_args: di
                 "seconds": round(time.monotonic() - t0)}
     except Exception as e:  # noqa: BLE001
         return {"error": f"прогон базы упал: {e!r}"[:300]}
-    finally:
-        # копия временная и своя: снимается и при ошибке прогона
-        rc, _err = _git_text(top_p, "worktree", "remove", "--force", str(wt))
-        if rc != 0:
-            shutil.rmtree(wt, ignore_errors=True)
-            _git_text(top_p, "worktree", "prune")
-        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def base_lines(res: dict, ref: str) -> List[str]:
     """Строки под итогом: «относительно базы …» и перечень новых (в консоли — первые 20)."""
     if "error" in res:
-        return [f"✗ --base {ref}: {res['error']} — сравнение с базой не выполнено"]
+        return ([f"✗ --base {ref}: {res['error']} — сравнение с базой не выполнено"]
+                + list(res.get("left") or []))
     cmp_ = res["cmp"]
     out = [f"относительно базы {res['sha'][:8]}: новых блокеров {len(cmp_['new'])}, прежних "
            f"{cmp_['old']}, ушло {cmp_['gone']}"]
@@ -912,9 +955,9 @@ def base_lines(res: dict, ref: str) -> List[str]:
     if len(cmp_["new"]) > 20:
         out.append(f"   … ещё {len(cmp_['new']) - 20} (полный перечень — отчёт --report)")
     out.append(f"i база {ref} = {res['sha'][:8]}: прогон гейта на рабочей копии коммита "
-               f"{res['seconds']} с, копия снята; файлов, созданных после базы: "
+               f"{res['seconds']} с, копия {'не снята (ниже)' if res.get('left') else 'снята'}; файлов, созданных после базы: "
                f"{len(res['new_files'])}, постановок tasks/ захода: {len(res['task_files'])}")
-    return out
+    return out + list(res.get("left") or [])
 
 
 # шапки собранного комплекта: условия переноса и «Затронуто» реестра долгов читают их четыре
@@ -1660,7 +1703,8 @@ def kit_inventory(gate: Gate, docs: Path, inventory: Optional[Path] = None,
     if inventory is not None:
         if not inventory.is_file():
             gate.add("✗", "ПРИБОР", f"опись (--inventory) не найдена: {inventory.as_posix()} — "
-                     "помилования по описи не действуют", check="опись выгрузки")
+                     "помилования по описи не действуют", check="опись выгрузки",
+                     fresh=_FRESH_NOT_RUN)
             return None, None
         plan = inventory.parent / "migration-plan.md"
         plan = plan if plan.is_file() else None
@@ -2356,10 +2400,12 @@ def run_gate(src_root: Path, docs_name: str = "docs", out: Optional[Path] = None
                  fresh=_FRESH_STATE)
         return _early()
     tmp = None
+    done: Optional[List[str]] = None
     if keep is not None:
         staged = keep
-        if staged.exists():
-            shutil.rmtree(staged)
+        err = remove_tree(staged)
+        if err:
+            raise OSError(f"--keep: прежнюю сборку {staged} не снять — {err}")
         staged.mkdir(parents=True)
     else:
         tmp = tempfile.mkdtemp(prefix="transfer-gate-")
@@ -2563,10 +2609,14 @@ def run_gate(src_root: Path, docs_name: str = "docs", out: Optional[Path] = None
                   "yo": yo}
         if data_base is not None:
             result["base"] = data_base
+        done = lines
         return lines, ready, result
     finally:
         if tmp is not None:
-            shutil.rmtree(tmp, ignore_errors=True)
+            err = remove_tree(Path(tmp))
+            if err and done is not None:
+                # список строк уже отдан вызывающему — строка дописывается в тот же список
+                done.append(f"{_TMP_LEFT}{tmp} — {err}")
 
 
 # условие закрытия долга по виду (решение 2026-10-14; дом правила — README комплекта,
