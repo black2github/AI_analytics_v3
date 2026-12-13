@@ -96,6 +96,18 @@
 #      старше файла дельты рабочего дерева (кроме `tasks/`). Гейт из `--check` не
 #      запускается; заход по выгрузке (без постановки) пунктом не проверяется.
 #      Замечания, код 0.
+#  11. Журнал раундов постановки (`check_rounds`, режимы `--questions` и `--check`):
+#      подраздел «### Раунды» раздела «Вопросы и ответы» — строка «- Раунд N — пункты
+#      A–B, показан после T-<JIRA-ID>-NN» на каждый показ аналитику и строка «- После
+#      T-…-KK (п. N — иначе): новых пунктов нет — <основание>». Сверки: журнала нет при
+#      пунктах в таблицах; пункт вне раундов или в двух; номер раунда без пункта в
+#      таблицах; строки показа нет в «Постановке (дословно)»; ответ пункта не позже
+#      показа его раунда; факт «Фактов по домам» с основанием «аналог…» или `DFR-NNN` не
+#      называет пункт таблиц (для `DFR-NNN` достаточно умолчания в тексте границы); у
+#      границы с ответом «иначе» нет следующего раунда и строки «После …». Строку раунда
+#      сторож из ответов не выводит. `--questions` печатает состояние раундов и
+#      последней строкой — переход (исправить замечания / показать раунд / к правкам).
+#      Замечания, код 0.
 #
 # ОГРАНИЧИТЕЛИ. Утилита read-only: в репозитории ничего не меняет, пишет в
 # stdout и/или в файл `--out`. Это вход для человека, не гейт: замечания
@@ -972,6 +984,270 @@ def check_feature_flag(task_text: str) -> List[str]:
             "имя флага не предлагай"]
 
 
+# --- журнал раундов постановки (check_rounds) ---------------------------------------------------
+_QA_ROUNDS_HEAD_RE = re.compile(r"^###\s+Раунды\s*$", re.I)
+_ROUND_LINE_RE = re.compile(r"^-\s*Раунд\s+(\d+)\s*[—–-]\s*пункт\w*\s+(.+?)\s*,\s*показан\s+после\s+"
+                            r"(T-[A-Za-z][\w-]*-\d+)\s*\.?\s*$", re.I)
+_ROUND_AFTER_RE = re.compile(r"^-\s*После\s+(T-[A-Za-z][\w-]*-\d+)\s*\(\s*п\.\s*(\d+)\s*[—–-]\s*иначе\s*\)"
+                             r"\s*:\s*новых\s+пунктов\s+нет\s*(?:[—–-]\s*(.*?))?\s*\.?\s*$", re.I)
+_ROUND_PART_RE = re.compile(r"^\s*(\d{1,3})\s*(?:(?:[–—]|-)\s*(\d{1,3}))?\s*$")
+_OTHERWISE_RE = re.compile(r"(?<!\w)иначе(?!\w)", re.I)
+_ANALOG_RE = re.compile(r"(?<!\w)аналог\w*", re.I)
+_DFR_RE = re.compile(r"(?<![\w-])DFR-\d{3}(?!\d)")
+# пункт таблиц, названный в основании факта: «граница 4», «вопрос 1», «решение 2», «пункт 3»,
+# «п. 5»; «п. N» сразу за строкой постановки («T-…-01, п. 1», «T-…-01 (п. 1)») — пункт
+# постановки, не таблиц, и вырезается до поиска
+_ITEM_NAMED_RE = re.compile(r"(?<!\w)(?:границ\w*|вопрос\w*|решени\w*|пункт\w*|пп?\.|№)\s*(\d{1,3})(?!\d)",
+                            re.I)
+_TASK_REF_ITEM_RE = re.compile(r"(?<![\w-])T-[A-Za-z][\w-]*-\d+(?:\s*,\s*|\s*\(\s*)пп?\.\s*"
+                               r"\d{1,3}(?:\s*(?:[,–—]|-|и)\s*\d{1,3})*\s*\)?", re.I)
+_FACTS_HEAD_RE = re.compile(r"^##\s+Факты\s+по\s+домам", re.I | re.M)
+_ROUND_FORM = "«- Раунд N — пункты A–B, показан после T-<JIRA-ID>-NN»"
+_FACT_HEAD_LEN = 60
+
+
+def _ref_parts(ref: str) -> Tuple[str, int]:
+    head, _, num = ref.rpartition("-")
+    return head, int(num)
+
+
+def task_rounds(task_text: str) -> dict:
+    """Журнал раундов: {section: есть подраздел, rounds: [{k, items, after, line}],
+    afters: [{ref, n, reason, line}], bad: [строка]} по подразделу «### Раунды» раздела
+    «Вопросы и ответы» (до следующего заголовка)."""
+    out = {"section": False, "rounds": [], "afters": [], "bad": []}
+    m = _QA_HEAD_RE.search(task_text or "")
+    if not m:
+        return out
+    sect = task_text[m.end():]
+    nxt = re.search(r"^#{1,2}\s", sect, re.M)
+    if nxt:
+        sect = sect[:nxt.start()]
+    inside = False
+    for ln in sect.splitlines():
+        if ln.startswith("#"):
+            inside = bool(_QA_ROUNDS_HEAD_RE.match(ln))
+            out["section"] = out["section"] or inside
+            continue
+        s = ln.strip()
+        if not inside or not s.startswith("-"):
+            continue
+        rm = _ROUND_LINE_RE.match(s)
+        am = _ROUND_AFTER_RE.match(s)
+        items: set = set()
+        ok = bool(rm)
+        if rm:
+            for part in rm.group(2).split(","):
+                pm = _ROUND_PART_RE.match(part)
+                if not pm:
+                    ok = False
+                    break
+                lo = int(pm.group(1))
+                hi = int(pm.group(2)) if pm.group(2) else lo
+                if not lo <= hi <= lo + 200:
+                    ok = False
+                    break
+                items.update(range(lo, hi + 1))
+        if ok:
+            out["rounds"].append({"k": int(rm.group(1)), "items": items, "after": rm.group(3),
+                                  "line": s})
+        elif am:
+            out["afters"].append({"ref": am.group(1), "n": int(am.group(2)),
+                                  "reason": (am.group(3) or "").strip(), "line": s})
+        else:
+            out["bad"].append(s)
+    return out
+
+
+def _qa_items(task_text: str) -> List[dict]:
+    """Пункты таблиц «Решения» и «Границы захода» с номером: {n, boundary, question, answer,
+    answered}."""
+    out = []
+    for boundary, cells in _qa_rows(task_text):
+        if len(cells) < 3:
+            continue
+        num = _item_no(cells[0])
+        if num is None:
+            continue
+        ans = cells[2].strip()
+        out.append({"n": num, "boundary": boundary, "question": cells[1], "answer": ans,
+                    "answered": bool(ans) and not ans.startswith("—")})
+    return out
+
+
+def _fmt_items(nums) -> str:
+    """1, 2, 3, 5 → «1–3, 5»."""
+    ns = sorted(set(nums))
+    parts, i = [], 0
+    while i < len(ns):
+        j = i
+        while j + 1 < len(ns) and ns[j + 1] == ns[j] + 1:
+            j += 1
+        parts.append(str(ns[i]) if i == j else f"{ns[i]}–{ns[j]}")
+        i = j + 1
+    return ", ".join(parts)
+
+
+def _fact_rows(task_text: str) -> List[Tuple[str, str]]:
+    """(факт, основание) строк таблицы раздела «Факты по домам»; колонка «Основание» — по
+    шапке таблицы, без шапки — последняя."""
+    m = _FACTS_HEAD_RE.search(task_text or "")
+    if not m:
+        return []
+    sect = task_text[m.end():]
+    nxt = re.search(r"^#{1,2}\s", sect, re.M)
+    if nxt:
+        sect = sect[:nxt.start()]
+    lines = sect.splitlines()
+    col = -1
+    for i, ln in enumerate(lines):
+        if _TABLE_SEP_RE.match(ln.strip()) and i > 0:
+            head = [c.strip().lower() for c in sc.table_cells(lines[i - 1])]
+            if "основание" in head:
+                col = head.index("основание")
+            break
+    out = []
+    for row in _split_matrix_rows(lines):
+        cells = sc.table_cells(row)
+        if len(cells) < 2:
+            continue
+        basis = cells[col] if -len(cells) <= col < len(cells) else ""
+        out.append((cells[0].strip(), basis))
+    return out
+
+
+def _fact_notes(task_text: str, items: List[dict]) -> List[str]:
+    """Сверка 5: факт с основанием «аналог…» или `DFR-NNN` называет пункт таблиц; для
+    `DFR-NNN` достаточно умолчания, названного в тексте одной из границ."""
+    nums = {it["n"] for it in items}
+    boundary_text = " ".join(it["question"] for it in items if it["boundary"])
+    out = []
+    for fact, basis in _fact_rows(task_text):
+        analog = bool(_ANALOG_RE.search(basis))
+        dfrs = list(dict.fromkeys(_DFR_RE.findall(basis)))
+        if not analog and not dfrs:
+            continue
+        stripped = _TASK_REF_ITEM_RE.sub(" ", basis)
+        named = any(int(n) in nums for n in _ITEM_NAMED_RE.findall(stripped))
+        if named:
+            continue
+        dfr_open = [d for d in dfrs if d not in boundary_text]
+        if not analog and not dfr_open:
+            continue
+        how = []
+        if analog:
+            how.append("аналогом в комплекте")
+        if dfr_open:
+            how.append("умолчанием " + ", ".join(dfr_open))
+        head = re.sub(r"\s+", " ", fact)
+        head = head if len(head) <= _FACT_HEAD_LEN else head[:_FACT_HEAD_LEN].rstrip() + "…"
+        out.append(f"факт «{head}»: закрыт {' и '.join(how)}, но пунктом «Границ захода» не "
+                   "назван — добавь границу и впиши в основание «граница N»")
+    return out
+
+
+def check_rounds(task_text: str) -> List[str]:
+    """Сторож журнала раундов: всё, что закрыто не словами аналитика и не правилом канона, стоит
+    пунктом с номером, и пункт показан аналитику раньше, чем на него получен ответ. Сверки 1–6
+    (см. шапку, п. 11); строку раунда из ответов не выводит."""
+    if not task_text:
+        return []
+    items = _qa_items(task_text)
+    lines = task_lines(task_text)
+    j = task_rounds(task_text)
+    out: List[str] = []
+    for s in j["bad"]:
+        out.append(f"строка журнала раундов не разобрана: «{s}» — форма: {_ROUND_FORM} либо "
+                   "«- После T-<JIRA-ID>-KK (п. N — иначе): новых пунктов нет — <основание>»")
+    if items and not j["rounds"]:
+        out.append("журнала раундов нет: в «Вопросах и ответах» перед «Решениями» впиши подраздел "
+                   f"«### Раунды» — строка на каждый показ аналитику: {_ROUND_FORM}")
+    if j["rounds"]:
+        nums = {it["n"] for it in items}
+        member: Dict[int, List[int]] = {}
+        for r in j["rounds"]:
+            for n in sorted(r["items"]):
+                member.setdefault(n, []).append(r["k"])
+                if n not in nums:
+                    out.append(f"раунд {r['k']}: пункта {n} нет в таблицах «Решения» и «Границы "
+                               "захода»")
+            if r["after"] not in lines:
+                out.append(f"раунд {r['k']}: показан после {r['after']} — такой строки нет в "
+                           "«Постановке (дословно)»")
+        by_k = {r["k"]: r for r in j["rounds"]}
+        for it in items:
+            ks = member.get(it["n"], [])
+            if not ks:
+                out.append(f"пункт {it['n']} вне раундов: пункт, появившийся после ответа "
+                           "аналитика, — следующий раунд: впиши строку раунда, покажи пункт и "
+                           "дождись ответа; прямые слова аналитика пунктом не делай — это факт "
+                           "с основанием T-…")
+                continue
+            if len(ks) > 1:
+                out.append(f"пункт {it['n']} входит в раунды {', '.join(map(str, ks))} — пункт "
+                           "показывается одним раундом")
+                continue
+            r = by_k[ks[0]]
+            if not it["answered"] or r["after"] not in lines:
+                continue
+            head, shown = _ref_parts(r["after"])
+            refs = [x for x in _TASK_REF_RE.findall(it["answer"]) if _ref_parts(x)[0] == head]
+            if not refs:
+                continue
+            last = max(refs, key=lambda x: _ref_parts(x)[1])
+            if _ref_parts(last)[1] <= shown:
+                out.append(f"пункт {it['n']}: ответ {last} не позже показа раунда {r['k']} "
+                           f"(показан после {r['after']}) — аналитик пункт не видел: покажи "
+                           "раунд и дождись ответа")
+        for a in j["afters"]:
+            if not a["reason"]:
+                out.append(f"строка «{a['line']}»: основание пусто — назови, почему новых "
+                           "пунктов нет")
+    # 6. след после «иначе» у границы
+    for it in items:
+        if not it["boundary"] or not _OTHERWISE_RE.search(it["answer"]):
+            continue
+        refs = _TASK_REF_RE.findall(it["answer"])
+        if not refs:
+            continue
+        last = max(refs, key=lambda x: _ref_parts(x)[1])
+        head, kk = _ref_parts(last)
+        later = any(_ref_parts(r["after"])[0] == head and _ref_parts(r["after"])[1] >= kk
+                    for r in j["rounds"])
+        closed = any(a["ref"] == last and a["n"] == it["n"] and a["reason"] for a in j["afters"])
+        if not (later or closed):
+            out.append(f"граница {it['n']} решена иначе ({last}): повтори для неё разбор по "
+                       "домам; факты, закрытые аналогом или умолчанием, — пункты следующего "
+                       "раунда; новых пунктов нет — впиши в «Раунды» строку «- После "
+                       f"{last} (п. {it['n']} — иначе): новых пунктов нет — <основание>»")
+    out.extend(_fact_notes(task_text, items))
+    return out
+
+
+def rounds_state(task_text: str, notes: List[str]) -> List[str]:
+    """Строки состояния раундов для --questions и последняя строка — переход."""
+    items = {it["n"]: it for it in _qa_items(task_text or "")}
+    rounds = sorted(task_rounds(task_text or "")["rounds"], key=lambda r: r["k"])
+    out: List[str] = []
+    first_open = None
+    for r in rounds:
+        open_ = sorted(n for n in r["items"] if n in items and not items[n]["answered"])
+        out.append(f"раунд {r['k']}: пунктов {len(r['items'])}, "
+                   + (f"без ответа: {', '.join(map(str, open_))}" if open_ else "без ответа нет"))
+        if open_ and first_open is None:
+            first_open = r
+    if notes:
+        out.append("дальше: исправь замечания и запусти снова")
+    elif first_open is not None:
+        out.append(f"дальше: покажи аналитику раунд {first_open['k']} (пункты "
+                   f"{_fmt_items(first_open['items'])}) и жди ответа; комплект не правь")
+    elif any(not it["answered"] for it in items.values()):
+        out.append("дальше: исправь замечания и запусти снова")
+    else:
+        out.append("дальше: к правкам")
+    return out
+
+
 def collect_questions(task_text: Optional[str], matrix: dict) -> dict:
     """Раздел «Открытые вопросы»: вопросы постановки без ответа и
     добавленные долги вида «открытый вопрос»."""
@@ -1461,7 +1737,7 @@ def _task_answer_notes(kit: Path, data: dict) -> List[str]:
     out = check_answers(text)
     if any(f["kind"] == "card" for f in data["files"]):
         out += check_feature_flag(text)
-    return out
+    return out + check_rounds(text)
 
 
 def _created_form_notes(kit: Path, data: dict) -> List[str]:
@@ -1796,8 +2072,9 @@ def render_check(path: Path, notes: List[str]) -> str:
     return "\n".join(L) + "\n"
 
 
-def render_questions(task_id: str, notes: List[str]) -> str:
-    """Текст режима --questions: замечания сторожа формы вопросов или «OK»."""
+def render_questions(task_id: str, notes: List[str], state: Optional[List[str]] = None) -> str:
+    """Текст режима --questions: замечания сторожа формы вопросов или «OK»; затем состояние
+    раундов и последней строкой переход (`rounds_state`)."""
     L = [f"# Вопросы постановки {task_id} — проверка формы", ""]
     if notes:
         L += [f"- {n}" for n in notes] + ["",
@@ -1805,6 +2082,8 @@ def render_questions(task_id: str, notes: List[str]) -> str:
               "(_meta/rules/questions.md) до показа аналитику"]
     else:
         L.append("OK: замечаний по вопросам нет")
+    if state:
+        L += [""] + state
     return "\n".join(L) + "\n"
 
 
@@ -1877,8 +2156,9 @@ def main() -> int:
             print(f"✗ постановка не найдена: tasks/{task_id}.md" + (f" ({err})" if err else ""))
             return 2
         task_text = path.read_text(encoding="utf-8", errors="replace")
-        notes = check_questions(task_text) + check_answers(task_text) + check_feature_flag(task_text)
-        text = render_questions(task_id, notes)
+        notes = (check_questions(task_text) + check_answers(task_text)
+                 + check_feature_flag(task_text) + check_rounds(task_text))
+        text = render_questions(task_id, notes, rounds_state(task_text, notes))
         if a.out is not None:
             a.out.parent.mkdir(parents=True, exist_ok=True)
             with open(a.out, "w", encoding="utf-8", newline="\n") as fh:

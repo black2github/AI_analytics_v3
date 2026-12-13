@@ -216,7 +216,9 @@ def test_questions_mode_prints_both_guards(tmp_path):
     repo = tmp_path / "docs"
     tdr._w(repo / "traceability-matrix.md", tdr._MATRIX)
     tdr._w(repo / "tasks/ECO-1.md", task(["Сделать.", "Постановка верна."], "",
-                                         brow(1, "T-ECO-1-02 (границы приняты)")))
+                                         brow(1, "T-ECO-1-02 (границы приняты)"))
+           .replace("### Решения", "### Раунды\n\n- Раунд 1 — пункт 1, показан после T-ECO-1-01\n\n"
+                    "### Решения"))
     r = _cli("--repo", str(repo), "--questions", "ECO-1")
     assert r.returncode == 0
     assert "- п. 1: ответ ссылается на строку T-ECO-1-02" in r.stdout
