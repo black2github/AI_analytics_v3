@@ -159,10 +159,16 @@ def test_answer_without_reference_not_checked():
 
 # --- сторож решения о Feature-flag ---------------------------------------------------------
 
+NO_FLAG = ("нет решения о Feature-flag: аналитик сказал о флаге в постановке — добавь в «Факты по "
+           "домам» строку «Feature-flag: …» с основанием — строкой постановки; не сказал — добавь в "
+           "«Решения» пункт по образцу шаблона постановки; имя флага не предлагай")
+FACT_NOTE = ("факт «Feature-flag»: в основании нет строки постановки T-…, которая есть в «Постановке "
+             "(дословно)»")
+
+
 def test_no_flag_decision_noted():
     t = task(["Сделать."], drow(1, "—"))
-    assert dr.check_feature_flag(t) == ["нет решения о Feature-flag: добавь в «Решения» пункт по образцу "
-                                        "шаблона постановки; имя флага не предлагай"]
+    assert dr.check_feature_flag(t) == [NO_FLAG]
 
 
 def test_flag_item_in_decisions_silent():
@@ -175,14 +181,51 @@ def test_flag_item_in_boundaries_not_counted():
 
 
 @pytest.mark.parametrize("line", ["Флаг не требуется.", "Feature-flag: ff_manual_reject", "Под флагом ff_x.",
-                                  "feature-flag не нужен"])
-def test_flag_word_in_postanovka_silent(line):
-    assert dr.check_feature_flag(task(["Сделать.", line])) == []
+                                  "feature-flag не нужен", "Флагман продукта."])
+def test_flag_word_in_postanovka_not_read(line):
+    # прежде слово «флаг» в строке аналитика глушило сторож; теперь строка не читается
+    assert dr.check_feature_flag(task(["Сделать.", line])) == [NO_FLAG]
 
 
-@pytest.mark.parametrize("line", ["Флагман продукта.", "Отметить флажок."])
-def test_flag_like_words_not_flag(line):
-    assert len(dr.check_feature_flag(task(["Сделать.", line]))) == 1
+def facts(rows, lines=("Сделать.", "Флаг не требуется.")):
+    t = task(list(lines), drow(2, "—"))
+    return t.replace("## Вопросы и ответы", "## Факты по домам\n\n| Факт | Дом (карточка, раздел или "
+                     "поле) | Основание |\n|---|---|---|\n" + rows + "\n## Вопросы и ответы")
+
+
+@pytest.mark.parametrize("row", [
+    "| Feature-flag: имя «ff_manual_reject» | Функция (`FUN-BNK-05`) | T-ECO-1-01 |\n",
+    "| **Feature-flag**: имя «ff_manual_reject» | Функция (`FUN-BNK-05`) | T-ECO-1-01 |\n",
+    "| Feature-flag: не требуется | — | T-ECO-1-02 |\n",
+    "| Feature-flag: не требуется | — | T-ECO-1-02, п. 1 |\n",
+])
+def test_flag_fact_row_with_task_line_silent(row):
+    assert dr.check_feature_flag(facts(row)) == []
+
+
+@pytest.mark.parametrize("row", [
+    "| Feature-flag: не требуется | — | аналог в комплекте: FUN-BNK-06 |\n",
+    "| Feature-flag: не требуется | — | T-ECO-1-07 |\n",
+])
+def test_flag_fact_row_without_task_line_noted(row):
+    assert dr.check_feature_flag(facts(row)) == [FACT_NOTE]
+
+
+def test_flag_fact_rows_each_checked():
+    rows = ("| Feature-flag: имя «ff_a» | — | T-ECO-1-01 |\n"
+            "| Feature-flag: не требуется | — | DFR-004 |\n")
+    assert dr.check_feature_flag(facts(rows)) == [FACT_NOTE]
+
+
+def test_flag_word_not_at_start_of_fact_not_counted():
+    row = "| поле под Feature-flag ff_x | Функция (`FUN-BNK-05`) | T-ECO-1-01 |\n"
+    assert dr.check_feature_flag(facts(row)) == [NO_FLAG]
+
+
+def test_flag_item_in_decisions_silent_despite_bad_fact_row():
+    t = facts("| Feature-flag: не требуется | — | T-ECO-1-07 |\n").replace(
+        drow(2, "—"), FLAG.format(ans="—") + drow(2, "—"))
+    assert dr.check_feature_flag(t) == []
 
 
 def test_flag_item_no_recommendation_note():
@@ -227,7 +270,9 @@ def test_questions_mode_silent_on_analyst_own_words(tmp_path):
         ["Сделать.", "Постановка верна.", "Флаг не требуется.", "Границы 20–24 приняты"], "",
         "".join(brow(n, "T-ECO-1-04 (принято)") for n in range(20, 25)))
         .replace("### Решения", "### Раунды\n\n- Раунд 1 — пункты 20–24, показан после T-ECO-1-02\n\n"
-                 "### Решения"))
+                 "### Решения")
+        .replace("## Вопросы и ответы", "## Факты по домам\n\n| Факт | Дом | Основание |\n|---|---|---|\n"
+                 "| Feature-flag: не требуется | — | T-ECO-1-03 |\n\n## Вопросы и ответы"))
     r = _cli("--repo", str(repo), "--questions", "ECO-1")
     assert r.returncode == 0
     assert "OK: замечаний по вопросам нет" in r.stdout
@@ -235,20 +280,16 @@ def test_questions_mode_silent_on_analyst_own_words(tmp_path):
 
 
 def _flag_task(flag: bool) -> str:
-    t = tdr._TASK.replace("\n## Вопросы и ответы",
-                          "- **T-ECO-123-03** (2026-10-15, аналитик): 2 — да; границы приняты.\n"
-                          "\n## Вопросы и ответы")
-    if flag:
-        t = t.replace("- **T-ECO-123-03**", "- **T-ECO-123-04** (2026-10-15, аналитик): флаг не требуется.\n"
-                                            "- **T-ECO-123-03**")
-    return t
+    # без строки факта о флаге слово «флаг» в строке T-03 сторож не глушит
+    row = "| Feature-flag: не требуется | — | T-ECO-123-03 |\n"
+    assert tdr._TASK.count(row) == 1
+    return tdr._TASK if flag else tdr._TASK.replace(row, "")
 
 
 def test_check_mode_flag_with_card_delta(tmp_path):
     repo = tdr.make_delta(tdr.make_repo(tmp_path), task=_flag_task(False))
     notes = dr.check_report(tdr._filled_report(repo), repo)
-    assert notes == ["нет решения о Feature-flag: добавь в «Решения» пункт по образцу шаблона "
-                     "постановки; имя флага не предлагай"]
+    assert notes == [NO_FLAG]
 
 
 def test_check_mode_flag_present_silent(tmp_path):
