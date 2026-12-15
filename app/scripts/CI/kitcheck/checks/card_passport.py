@@ -6,8 +6,8 @@
 import html
 import re
 from typing import Dict, List, Optional, Tuple
-from ..html import _norm_cell, html_fragment_to_markdown, passport_cell_html
-from ..md import table_cells
+from ..html import BeautifulSoup, _norm_cell, html_fragment_to_markdown, passport_cell_html
+from ..md import blank_code, frontmatter_split, strip_html_comments, table_cells
 from .card_common import _LAYOUT_ROW_RE, is_layout_label
 
 
@@ -116,6 +116,109 @@ def _heavy_in_call(probes: List[str], call_texts: List[Tuple[str, str]]) -> str:
         if all(p in flat for p in probes):
             return name
     return ""
+
+
+def _is_link_list(cell: str) -> bool:
+    """Ячейка — перечень точек: есть список, и текст каждого его пункта целиком — одна ссылка
+    (кавычки вокруг и знак в конце не мешают). Признак — содержимое, лейбл безразличен."""
+    items = 0
+    soup = BeautifulSoup(cell, "html.parser")
+    for li in soup.find_all("li"):
+        def own(el) -> str:
+            # текст самого пункта, без вложенных списков
+            return "".join(str(s) for s in el.find_all(string=True) if s.find_parent("li") is li)
+        text = re.sub(r"[\s\"«»“”„.;,]", "", own(li))
+        if not text:
+            continue
+        links = [a for a in li.find_all("a") if a.find_parent("li") is li]
+        if len({a.get("href") for a in links}) != 1:
+            return False
+        if re.sub(r"[\s\"«»“”„.;,]", "", "".join(own(a) for a in links)) != text:
+            return False
+        items += 1
+    return items > 0
+
+
+_POINT_MARK_RE = re.compile(r"^\s*(?:>\s*)*(?:(?:[-+*]|\d+[.)])\s+)?")
+_POINT_ID_RE = re.compile(r"^[a-z]{2,}(?:-[a-z]+)*-\d+(?:\.\d+)*(?:\.\s*|\s+)")
+_POINT_TAG_RE = re.compile(r"^((?:\[[^\[\]]+\]\s*)+)(?=\S)")
+
+
+def _point_trim(t: str) -> str:
+    """Без кавычек вокруг и знака в конце."""
+    prev = None
+    while prev != t:
+        prev = t
+        t = t.strip().rstrip(".;,").strip("\"«»“”„ ")
+    return t
+
+
+def _point_key(text: str) -> Tuple[str, str]:
+    """(тег сервиса, текст) элемента: без разметки ссылки, маркера списка, кавычек, знака в конце
+    и ID карточки в начале («PROC-005. …»). Тега нет — ""."""
+    t = _point_trim(_norm_cell(_POINT_MARK_RE.sub("", text)))
+    t = _point_trim(_POINT_ID_RE.sub("", t))
+    m = _POINT_TAG_RE.match(t)
+    if m is None:
+        return "", t
+    return re.sub(r"\s+", "", m.group(1)), _point_trim(t[m.end():])
+
+
+def _card_elements(text: str) -> set:
+    """Целые элементы карточки — пункты списков, абзацы, ячейки таблиц (и строки ячейки между
+    <br>) — ключами `_point_key`. Шапка, заголовки, блоки кода и комментарии не входят."""
+    out: set = set()
+    body = blank_code(strip_html_comments(frontmatter_split(text)[1]))
+    for ln in body.splitlines():
+        s = ln.strip()
+        if not s or s.startswith("#"):
+            continue
+        for part in (table_cells(s) if s.startswith("|") else [s]):
+            for piece in [part] + re.split(r"<br\s*/?>", part, flags=re.I):
+                key = _point_key(piece)
+                if key[1]:
+                    out.add(key)
+    return out
+
+
+def _points_in_calls(cell: str, call_texts: List[Tuple[str, str]]
+                     ) -> Optional[List[Tuple[bool, str, List[str]]]]:
+    """Ячейка-перечень, точки которой разложены по карточкам вызова нескольких потребителей
+    (2026-12-15): каждый пункт и каждый абзац ячейки равен ЦЕЛОМУ элементу одной из карточек.
+    Подстрока не засчитывается: удалённая точка «… (115)» нашлась бы внутри «… (115) (Этап 1)».
+
+    Элемент без тега сервиса равен пункту с тегом, с другим тегом — нет. Пункты, равные без тега:
+    элемент без тега засчитывается одному из них на карточку, остальные — по тегу или в другой
+    карточке. Возвращает [(это пункт, текст, имена карточек)]; имён нет — не найден.
+    Не перечень — None."""
+    if not _is_link_list(cell):
+        return None
+    points: Dict[Tuple[str, str], Tuple[bool, str]] = {}
+    for ln in html_fragment_to_markdown(cell).splitlines():
+        key = _point_key(ln)
+        if key[1]:
+            # в сообщении — текст как в источнике; снимаются только кавычки вокруг всего пункта
+            shown = _POINT_MARK_RE.sub("", ln).replace("**", "").strip().rstrip(".;,")
+            whole = re.fullmatch(r"[\"«“„](.+)[\"»”“]", shown)
+            if whole and (whole.group(1).count('"') % 2
+                          or whole.group(1).count("«") != whole.group(1).count("»")):
+                whole = None
+            points.setdefault(key, (re.match(r"\s*- ", ln) is not None,
+                                    whole.group(1) if whole else shown))
+    cards = [(name, _card_elements(text)) for name, text in call_texts]
+    found: Dict[Tuple[str, str], List[str]] = {}
+    for key in points:
+        found[key] = [name for name, els in cards if key[0] and key in els]
+    for body in {b for _t, b in points}:
+        same = [k for k in points if k[1] == body]
+        free = [name for name, els in cards if ("", body) in els]
+        if len(same) == 1:
+            found[same[0]] = [n for n, _e in cards if n in found[same[0]] or n in free]
+            continue
+        for key in same:
+            if not found[key] and free:
+                found[key] = [free.pop(0)]
+    return [(is_item, text, found[key]) for key, (is_item, text) in points.items()]
 
 
 def _table_widths(lines: List[str]) -> List[int]:
@@ -411,6 +514,9 @@ def check_heavy_pair_structure(card_text: str,
     класс Б): ячейка, ни одна проба которой не найдена в контракте, а все пробы стоят в одной
     карточке вызова, — i-строка с лейблом и именем карточки вместо ✗. Частичное вхождение —
     как прежде. Список лейблов не ведётся: признак — содержимое.
+    Точки вызова нескольких потребителей (2026-12-15): все пробы в одной карточке не стоят, а
+    ячейка — перечень ссылок (`_points_in_calls`) — каждая точка ищется во всех карточках:
+    все найдены — i-строка с именами карточек, нет — ✗ с каждой ненайденной точкой.
 
     api_matrix_section и consumer_id подтверждают техническую адресацию
     собственных операций; action_text ограничивает сверку действий самой
@@ -456,6 +562,7 @@ def check_heavy_pair_structure(card_text: str,
     lost_content = ""
     report_notes: List[str] = []
     moved: List[Tuple[str, str]] = []
+    lost_points: List[str] = []
     if dropped:
         report_notes.append(f"i чужие точки вызова страницы-копии: {dropped} снято (Р-1) — пункты "
                             "с маркером контура не этого сервиса в карточке не требуются")
@@ -528,6 +635,22 @@ def check_heavy_pair_structure(card_text: str,
                 if moved_to:
                     moved.append((labels[hi], moved_to))
                     continue
+                points = _points_in_calls(cell, call_texts) if call_texts else None
+                if points is not None:
+                    lost = [(f"точка вызова „{text}“ не найдена" if is_item else
+                             f"абзац „{text}“ не найден")
+                            + f" ни в одной из {len(call_texts)} переданных карточек вызова"
+                            for is_item, text, names in points if not names]
+                    if lost:
+                        lost_points.append(f"точки вызова ячейки «{labels[hi]}»: " + "; ".join(lost)
+                                           + " ✗ НИЖЕ ПОРОГА")
+                    else:
+                        items = [(text, names) for is_item, text, names in points if is_item]
+                        report_notes.append(
+                            f"i точки вызова ячейки паспорта — в карточках вызова: «{labels[hi]}», "
+                            f"точек {len(items)} — "
+                            + "; ".join(f"„{text}“ ({', '.join(names)})" for text, names in items))
+                    continue
                 bad += 1
                 sample = probes[0]
             continue
@@ -573,6 +696,7 @@ def check_heavy_pair_structure(card_text: str,
             f"i тяжёлая ячейка паспорта — в карточке вызова: {len(moved)} — "
             + "; ".join(f"«{lb}» ({n})" for lb, n in moved)
             + " (в контракте ни одной пробы, в карточке все; шаблон contract-call, раздел A)")
+    report_notes.extend(lost_points)
     if bad:
         detail = (f"действие {lost_action!r} не найдено; " if lost_action else
                   f"фрагмент {lost_content!r} не найден; " if lost_content else "")
@@ -583,7 +707,7 @@ def check_heavy_pair_structure(card_text: str,
                    "раскладывается в соответствующий раздел шаблона с "
                    "абзацами и уровнями КАК В ЭТАЛОНЕ "
                    "(--cell-to-md «<лейбл>») ✗ НИЖЕ ПОРОГА"], False)
-    return report_notes, True
+    return report_notes, not lost_points
 
 
 def check_passport_cell_structure(card_text: str,

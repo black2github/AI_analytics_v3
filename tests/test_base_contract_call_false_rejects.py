@@ -123,6 +123,163 @@ def test_b_partly_in_contract_judged_as_before():
     assert not any(r.startswith("i тяжёлая ячейка паспорта — в карточке вызова") for r in rep), rep
 
 
+# -------------------------------------------- точки вызова нескольких потребителей (2026-12-15)
+INTRO = "Сообщения этого раздела используются в следующих процессах сервисов:"
+P_ALFA = "[АЛЬФА] Создать заявку на выдачу пропуска во внешней системе (70)"
+P_OLD = "[БЕТА] Создать заявку на продление пропуска во внешней системе (70) (Этап 1)"
+P_BETA = "[БЕТА] Создать заявку на продление пропуска во внешней системе (70)"
+
+
+def _src_points(*points, intro=INTRO, tail=""):
+    return ("<table>\n<tr><th>Система</th><td>Бюро пропусков</td></tr>\n<tr><th>Где используется</th><td>"
+            f"<p>{intro}</p><ul>" + "".join(f'<li>"<a href="p{k}.md">{x}</a>".</li>'
+                                            for k, x in enumerate(points))
+            + f"</ul>{tail}</td></tr>\n</table>\n")
+
+
+SRC_P = _src_points(P_ALFA, P_OLD, P_BETA)
+BASE_P = ("---\nid: EXTINT-BP-001\ntype: external-integration\n---\n\n## 1. Паспорт\n\n"
+          "| Поле | Значение |\n|---|---|\n"
+          "| Где используется | Потребители — в разделе «Потребители» и в docs сервисов |\n\n"
+          "## Потребители\n\n| Сервис | Карточка вызова |\n|---|---|\n"
+          "| alfa | CALL-EXT-001 |\n| beta | CALL-EXT-002 |\n| beta | CALL-EXT-003 |\n")
+
+
+def _call(body):
+    return "---\nid: CALL-EXT-001\ntype: contract-call\n---\n\n# CALL-EXT-001. Вызов\n\n" + body
+
+
+# название без тега и с ID карточки впереди, ячейкой таблицы
+CARD_ALFA = ("alfa.md", _call("| Процесс | Шаг |\n|---|---|\n| [PROC-005. Создать заявку на выдачу пропуска во "
+                              "внешней системе (70)](../proc-005.md) | 2 |\n"))
+CARD_BETA = ("beta.md", _call(f"### Где используется\n\n{INTRO}\n\n- {P_OLD}.\n"))
+CARD_BETA2 = ("beta2.md", _call(f"- [{P_BETA}](../proc-026.md).\n"))
+
+
+def _points(src, calls, base=BASE_P):
+    rep, ok = check_heavy_pair_structure(base, src, call_texts=calls)
+    info = [r for r in rep if r.startswith("i точки вызова ячейки паспорта — в карточках вызова")]
+    lost = [r for r in rep if r.startswith("точки вызова ячейки «")]
+    return ok, info, lost, rep
+
+
+def test_points_spread_over_three_cards_is_info():
+    ok, info, lost, rep = _points(SRC_P, [CARD_ALFA, CARD_BETA, CARD_BETA2])
+    assert ok and not lost and len(info) == 1, rep
+    assert "«Где используется», точек 3" in info[0], info
+    assert f"„{P_ALFA}“ (alfa.md)" in info[0] and f"„{P_BETA}“ (beta2.md)" in info[0], info
+
+
+def test_points_lost_point_hidden_in_longer_name_is_named():
+    # действующая точка удалена, рядом осталась точка с тем же началом названия
+    ok, info, lost, rep = _points(SRC_P, [CARD_ALFA, CARD_BETA])
+    assert not ok and not info and len(lost) == 1, rep
+    assert (f"точка вызова „{P_BETA}“ не найдена ни в одной из 2 переданных карточек вызова"
+            in lost[0]) and "✗ НИЖЕ ПОРОГА" in lost[0], lost
+    assert P_OLD not in lost[0] and P_ALFA not in lost[0], lost
+
+
+def test_points_consumer_card_not_passed_all_lost_named():
+    ok, _info, lost, rep = _points(SRC_P, [CARD_BETA])
+    assert not ok and P_ALFA in lost[0] and f"„{P_BETA}“" in lost[0], rep
+
+
+def test_points_without_call_still_flagged():
+    rep, ok = check_heavy_pair_structure(BASE_P, SRC_P)
+    assert not ok and any("тяжёлых пар расходится" in r for r in rep), rep
+    assert not any("точка вызова" in r for r in rep), rep
+
+
+def test_points_foreign_tag_not_counted():
+    foreign = ("alfa.md", _call("- " + P_ALFA.replace("[АЛЬФА]", "[ГАММА]") + "\n"))
+    ok, _info, lost, rep = _points(SRC_P, [foreign, CARD_BETA, CARD_BETA2])
+    assert not ok and f"„{P_ALFA}“" in lost[0] and "БЕТА" not in lost[0], rep
+
+
+def test_points_equal_without_tag_need_own_element():
+    name = "Отправить запрос во внешнюю систему на выдачу пропуска сотруднику"
+    src = _src_points(f"[АЛЬФА] {name}", f"[БЕТА] {name}")
+    intro = ("i.md", _call(INTRO + "\n"))
+    bare = ("a.md", _call(f"- {name}\n\n| Процесс | Шаг |\n|---|---|\n| PROC-001. {name} | 2 |\n"))
+    # элемент без тега один на карточку: второй пункт не засчитан, даже если название стоит дважды
+    ok, _i, lost, rep = _points(src, [intro, bare])
+    assert not ok and lost[0].count("точка вызова „") == 1, rep
+    # второй — в другой карточке без тега
+    ok, info, _l, rep = _points(src, [intro, bare, ("b.md", bare[1])])
+    assert ok and "(a.md)" in info[0] and "(b.md)" in info[0], rep
+    # второй — по своему тегу
+    ok, info, _l, rep = _points(src, [intro, bare, ("b.md", _call(f"- [БЕТА] {name}\n"))])
+    assert ok and f"„[АЛЬФА] {name}“ (a.md)" in info[0] and f"„[БЕТА] {name}“ (b.md)" in info[0], rep
+
+
+def test_points_paragraph_before_and_after_list_required():
+    calls = [CARD_ALFA, ("beta.md", CARD_BETA[1].replace(INTRO, "")), CARD_BETA2]
+    ok, _i, lost, rep = _points(SRC_P, calls)
+    assert not ok and f"абзац „{INTRO}“ не найден ни в одной из 3" in lost[0], rep
+    src = _src_points(P_ALFA, P_OLD, P_BETA, tail="<p>Кроме заявок на гостевые пропуска.</p>")
+    ok, _i, lost, rep = _points(src, [CARD_ALFA, CARD_BETA, CARD_BETA2])
+    assert not ok and "абзац „Кроме заявок на гостевые пропуска“" in lost[0], rep
+
+
+def test_points_only_in_code_comment_or_heading_not_counted():
+    for body in (f"```text\n{P_BETA}\n```\n", f"<!-- {P_BETA} -->\n", f"### {P_BETA}\n"):
+        ok, _i, lost, rep = _points(SRC_P, [CARD_ALFA, CARD_BETA, ("beta2.md", _call(body))])
+        assert not ok and f"„{P_BETA}“" in lost[0], (body, rep)
+
+
+def test_points_description_split_between_cards_still_flagged():
+    # НЕсрабатывание: пункты — описание владельца, не ссылки; разорвано между карточками — ✗ как прежде
+    calls = [("a.md", _call(f"- {PRIV[0]}\n")), ("b.md", _call(f"- {PRIV[1]}\n- {PRIV[2]}\n"))]
+    ok, info, lost, rep = _points(SRC_B, calls, base=BASE_B)
+    assert not ok and not info and not lost, rep
+    assert any("тяжёлых пар расходится" in r for r in rep), rep
+
+
+def test_points_item_with_text_beside_link_still_flagged():
+    # НЕсрабатывание: у пункта есть текст вне ссылки — не перечень точек
+    src = SRC_P.replace('</a>".</li><li>', '</a>" — шаг 3 процесса.</li><li>', 1)
+    ok, info, lost, rep = _points(src, [CARD_ALFA, CARD_BETA, CARD_BETA2])
+    assert not ok and not info and not lost, rep
+
+
+def test_points_inner_quotes_kept_in_message():
+    # кавычка в конце названия — часть названия, в сообщении остаётся парной
+    name = '[БЕТА] ЭФ Клиента "Список действующих пропусков"'
+    ok, _i, lost, rep = _points(_src_points(P_ALFA, name), [CARD_ALFA, CARD_BETA])
+    assert not ok and f"точка вызова „{name}“ не найдена" in lost[0], rep
+    ok, _i, _l, rep = _points(_src_points(P_ALFA, name),
+                              [CARD_ALFA, CARD_BETA, ("c.md", _call(f"- [{name}](../scr-1.md).\n"))])
+    assert ok, rep
+
+
+def test_points_whole_cell_in_one_card_keeps_old_line():
+    one = ("one.md", _call(f"{INTRO}\n\n- \"{P_ALFA}\".\n- \"{P_OLD}\".\n- \"{P_BETA}\".\n"))
+    ok, info, _l, rep = _points(SRC_P, [one])
+    assert ok and not info, rep
+    assert any(r.startswith("i тяжёлая ячейка паспорта — в карточке вызова: 1") for r in rep), rep
+
+
+def test_points_cli_code_and_visibility(tmp_path):
+    files = {"base.md": BASE_P, "src.md": SRC_P}
+    files.update({n: t for n, t in (CARD_ALFA, CARD_BETA, CARD_BETA2)})
+    for n, t in files.items():
+        (tmp_path / n).write_text(t, encoding="utf-8")
+
+    def run(*calls):
+        cmd = [sys.executable, str(ROOT / "app/scripts/CI/normalize_tables.py"), "--check",
+               str(tmp_path / "base.md"), "--source", str(tmp_path / "src.md")]
+        for c in calls:
+            cmd += ["--call", str(tmp_path / c)]
+        r = subprocess.run(cmd, capture_output=True, cwd=str(ROOT),
+                           env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+        return r.returncode, (r.stdout + r.stderr).decode("utf-8")
+
+    _rc, out = run("alfa.md", "beta.md", "beta2.md")
+    assert "i точки вызова ячейки паспорта — в карточках вызова" in out and "тяжёлых пар" not in out, out
+    rc, out = run("alfa.md", "beta.md")
+    assert rc == 2 and f"точка вызова „{P_BETA}“ не найдена" in out, out
+
+
 # ---------------------------------------------------------------- класс В
 HDR = ["Код параметра", "Наименование параметра"]
 ROWS = [["Msg/PostAddr/<item>/Type", "Тип адреса"], ["Msg/PostAddr/<item>", "Адрес"], ["Msg/Id", "ID"]]
@@ -195,6 +352,7 @@ def test_new_info_lines_visible_on_green_card():
     for line in ("i теговые упоминания потребителя — в карточке вызова, в контракте имя параметра "
                  "владельца целыми ячейками: 1 — «[X] Y» (call.md)",
                  "i тяжёлая ячейка паспорта — в карточке вызова: 1 — «Привилегии» (call.md)",
+                 "i точки вызова ячейки паспорта — в карточках вызова: «Где используется», точек 1 — „X“ (a.md)",
                  "i сегменты пути в угловых скобках дословно из источника (таблица 1, колонка «Код»): 2 путей "
                  "(<item>)"):
         assert is_soft_signal(line), line
