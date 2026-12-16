@@ -13,6 +13,10 @@
   одной карточке — равны названия без тега сервиса. `==` равно `=`. Имя атрибута — целиком.
 - `check_attribute_rows` — строка атрибута карточки находится по названию: обязательность и
   уникальность равны частям составной ячейки источника, реквизит условия приписан той же сущности.
+  Колонки источника — составная «Обязательность / Уникальность» или две раздельные; заголовок группы
+  реквизитов атрибутом не считается.
+- `blocks_not_inside` — то же для ячеек, которых сторож тяжёлых ячеек не нашёл в таблицах карточки:
+  блок засчитывается и внутри более длинного элемента, целиком и по границе.
 - `lost_passport_blocks` — абзацы и пункты ячейки паспорта, которых нет среди элементов карточки.
 
 Слов источника и названий сервисов здесь нет: признаки — заголовок колонки, адрес страницы, форма
@@ -25,7 +29,10 @@ from typing import Callable, Dict, FrozenSet, List, NamedTuple, Optional, Set, T
 from urllib.parse import unquote
 
 from .. import fs as _fs
-from ..columns import _is_section_row, is_pair_column, is_row_number
+from ..columns import (
+    _is_section_row, is_number_column, is_pair_column, is_row_number, is_uniqueness_column,
+    obligation_title
+)
 from ..html import (
     BeautifulSoup, _BR_RE, _fm_head, _norm_cell, _title_key, cell_text, expand_grid,
     find_top_tables, link_spans, parse_md_tables, protect_token_tags
@@ -342,7 +349,7 @@ def card_attr_rows(text: str) -> List[AttrRow]:
         for r in rows:
             # колонок названия бывает две, и техническое имя карточки вправе быть пустым
             named = [i for i in cols if i < len(r) and r[i].strip()]
-            if not named:
+            if not named or _is_section_row(r):
                 continue
             n = named[0]
             if both is not None:
@@ -370,9 +377,13 @@ _CARD_REF_RE = re.compile(rf"(?:{_LO}([^{_LM}]*){_LM}[^{_LC}]*{_LC}\.)?{_AO}([^{
 
 
 def _foreign_refs(row: List[str], card: AttrRow, targets: Targets, own_ids: Set[str],
-                  own_names: Set[str], has_attr: Callable[[str, str], bool]) -> List[str]:
+                  own_names: Set[str], has_attr: Callable[[str, str], bool],
+                  titles: Dict[str, Set[str]]) -> List[str]:
     """Реквизиты строки источника, которые карточка в той же строке приписала другой сущности или
-    заменила другими: верная фраза в соседней строке ошибку этой строки не закрывает."""
+    заменила другими: верная фраза в соседней строке ошибку этой строки не закрывает.
+
+    titles — ID карточки → её название: источник вправе назвать сущность текстом, без ссылки
+    («"Накладная". <Номер>»), и тогда название стоит прямо перед реквизитом."""
     card_refs: Dict[str, List[str]] = {}
     for m in _CARD_REF_RE.finditer(card.line):
         card_refs.setdefault(re.sub(r"\[[^\]]*\]", "", m.group(2)), []).append(m.group(1) or "")
@@ -380,6 +391,7 @@ def _foreign_refs(row: List[str], card: AttrRow, targets: Targets, own_ids: Set[
     if not card_refs:
         return []
     marked = [_Marked(c, targets) for c in row]
+    letters = [_plain_chars(c) for c in row]
     src_text = re.sub(rf"[{_AO}{_AC}]", "", "".join(_squash(_QUOTES_RE.sub("", mk.text)) for mk in marked))
     shown = {re.sub(r"\[[^\]]*\]", "", _name(m.group(1))): m.group(1)
              for m in _QUOTED_NAME_RE.finditer(card.raw)}
@@ -404,6 +416,8 @@ def _foreign_refs(row: List[str], card: AttrRow, targets: Targets, own_ids: Set[
                 good = own_ids | near
                 if attr not in own_names:
                     good |= {i for i in ids if has_attr(i, attr)}
+                good |= {i for i in ids if any(t + _plain_chars(attr) in x
+                                               for t in titles.get(i, ()) for x in letters)}
             if not good & set(ids):
                 where = (", в источнике — " + "/".join(sorted(link.cards))
                          if link is not None and link.cards else "")
@@ -424,6 +438,62 @@ def _same_table(a: FrozenSet[str], b: FrozenSet[str]) -> float:
     """Доля общих названий двух таблиц атрибутов: одноимённые строки («Код», «Наименование») стоят
     в таблицах нескольких справочников одной карточки."""
     return len(a & b) / len(a | b) if a or b else 0.0
+
+
+# ── раздельные колонки «Обязательность» и «Уникальность» источника
+
+def _split_columns(hdr: List[str]) -> Tuple[Optional[int], Optional[int]]:
+    return (next((i for i, h in enumerate(hdr) if obligation_title(h) == "obl"), None),
+            next((i for i, h in enumerate(hdr) if is_uniqueness_column(h)), None))
+
+
+def _is_group_row(hdr: List[str], row: List[str]) -> bool:
+    """Заголовок группы реквизитов: название протянуто на колонки обязательности и уникальности либо
+    на все остальные (тип, описание). Не протянуто — атрибут: у «Дата» с типом «Дата» описание своё
+    или пустое, у строки с одной обязательностью колонки типа и описания пусты. Строка без номера,
+    где нет ничего, кроме названия, — тоже заголовок."""
+    cols = _name_columns(hdr)
+    name = next((_norm_cell(row[i]) for i in cols if i < len(row) and _norm_cell(row[i])), "")
+    judged = {i for i in _split_columns(hdr) if i is not None} | {
+        i for i, h in enumerate(hdr) if "крат" in _title_key(h)}
+    cells = {i: _norm_cell(c) for i, c in enumerate(row) if i < len(hdr) and _norm_cell(c)}
+    if any(cells.get(i) == name for i in judged):
+        return True
+    others = [i for i, h in enumerate(hdr) if i not in judged and i not in cols
+              and not is_number_column(h)]
+    filled = [cells[i] for i in others if i in cells and not is_row_number(cells[i])]
+    if filled:
+        return set(filled) == {name} and len(filled) >= min(2, len(others))
+    return not any(i in cells for i in judged) and not _row_no(row)
+
+
+def _row_no(row: List[str]) -> str:
+    """Номер строки источника: «3.4», «**19**»; номера нет — пусто."""
+    v = next((re.sub(r"[\s*_]+", "", c) for c in row if c.strip()), "")
+    return v.rstrip(".") if v and is_row_number(v) else ""
+
+
+_GROUP_LINE_RE = re.compile(r"#{2,6}\s+(?:\d+(?:\.\d+)*\.?\s+)?(.+?)\s*#*$|\*\*(.+?)\*\*")
+
+
+@_fs.memoize(copy=set)
+def _group_names(text: str) -> Set[str]:
+    """Названия групп реквизитов карточки: заголовки, жирное начало абзаца, строки-разделы таблиц."""
+    body = strip_html_comments(frontmatter_split(text)[1])
+    out: Set[str] = set()
+    for ln in blank_code(body, inline=False).splitlines():
+        m = _GROUP_LINE_RE.match(ln.strip())
+        if m:
+            out.add(_plain_chars(m.group(1) or m.group(2)))
+    for _h, rows in parse_md_tables(body):
+        for r in rows:
+            if _is_section_row(r):
+                out.add(_plain_chars(next(c for c in r if not is_row_number(c))))
+    return out - {""}
+
+
+def _is_dash(value: Optional[str]) -> bool:
+    return value is not None and _DASH_RE.sub("-", value).strip() == "-"
 
 
 class _RowIndex:
@@ -475,12 +545,19 @@ def check_attribute_rows(source_text: str, cards: List[Tuple[str, str]], targets
     исправлении, — предупреждение."""
     rows: List[AttrRow] = [r for _i, t in cards for r in card_attr_rows(t)]
     index = _RowIndex(rows)
+    groups: Set[str] = set().union(*(_group_names(t) for _i, t in cards)) if cards else set()
     group_texts = {t for _i, t in cards}
     others = [(i, _RowIndex(card_attr_rows(t))) for i, t in catalogue if t not in group_texts]
     names_of = {_squash(i): {_name(re.sub(r"\[[^\[\]]*\]", "", r.title)) for r in card_attr_rows(t)}
                 for i, t in catalogue if i}
     own_ids = {_squash(i) for i, _t in cards if i}
     own_names = set().union(*(names_of.get(i, set()) for i in own_ids)) if own_ids else set()
+
+    titles: Dict[str, Set[str]] = {}
+    for i, t in catalogue:
+        m = re.search(r"^title:\s*(.+)$", _fm_head(t), re.M)
+        if i and m and _plain_chars(_TAG_RE.sub("", m.group(1))):
+            titles.setdefault(_squash(i), set()).add(_plain_chars(_TAG_RE.sub("", m.group(1))))
 
     def has_attr(card_id: str, attr: str) -> bool:
         return attr in names_of.get(card_id, set())
@@ -492,18 +569,24 @@ def check_attribute_rows(source_text: str, cards: List[Tuple[str, str]], targets
     absent: List[str] = []
     moved: List[str] = []
     unread: List[str] = []
+    skipped: List[str] = []
+    dashes: List[str] = []
+    pluses: List[str] = []
     checked = 0
     explained: List[str] = []
     group_text = "".join(_plain_chars(t) for _i, t in cards)
     for hdr, src_rows in _source_attr_tables(source_text):
         pair_col = next((i for i, h in enumerate(hdr) if is_pair_column(h)), None)
-        if pair_col is None:
+        apart = _split_columns(hdr) if pair_col is None else (None, None)
+        if pair_col is None and apart == (None, None):
             continue
         src_table = _table_names(_name_columns(hdr), src_rows)
-        for r in src_rows:
+        for n, r in enumerate(src_rows):
             names = [x for x in _row_names(hdr, r) if _norm_cell(x)]
-            if not names or _is_section_row(r) \
-                    or [_title_key(c) for c in r] == [_title_key(h) for h in hdr]:
+            if not names or [_title_key(c) for c in r] == [_title_key(h) for h in hdr]:
+                continue
+            if _is_section_row(r):
+                skipped.append(_shown_name(_BR_RE.split(names[0])[0]))
                 continue
             key, named, found = index.find(names)
             title = _BR_RE.split(named)[0]
@@ -513,11 +596,27 @@ def check_attribute_rows(source_text: str, cards: List[Tuple[str, str]], targets
                 key, _new, found = index.find([note.attr])
                 if key is not None:
                     fixed.append(note.warning(f"название — {_shown_name(title)}"))
-            cell = r[pair_col] if pair_col < len(r) else ""
-            if _title_key(cell) == _title_key(hdr[pair_col]):
+            judged = [pair_col] if pair_col is not None else [i for i in apart if i is not None]
+            if any(i < len(r) and r[i].strip() and _title_key(r[i]) == _title_key(hdr[i])
+                   for i in judged):
                 continue                  # вторая строка шапки: заголовок накрыл её rowspan
-            want = split_pair(hdr[pair_col], cell)
             shown = _shown_name(title)
+            if pair_col is not None:
+                cell = r[pair_col] if pair_col < len(r) else ""
+                want = split_pair(hdr[pair_col], cell)
+                tail = pair_tail(cell)
+            else:
+                number = _row_no(r)
+                if _is_group_row(hdr, r) or (
+                        key is None and number
+                        and any(_row_no(x).startswith(number + ".") for x in src_rows[n + 1:])
+                        and any(_plain_chars(k) in groups for x in names for k in attr_keys(x))):
+                    skipped.append(shown)
+                    continue
+                parts = [r[i] if i is not None and i < len(r) else "" for i in apart]
+                cell = " / ".join(c.strip() for c in parts)
+                want = tuple(pair_value(c) or None for c in parts)
+                tail = " ".join(x for x in map(pair_tail, parts) if x)
             if key is None:
                 if want is None:
                     continue
@@ -542,7 +641,6 @@ def check_attribute_rows(source_text: str, cards: List[Tuple[str, str]], targets
                 checked += 1
                 # пояснение к значениям («Да / Да (код + наименование)» — составной ключ): стоит в
                 # карточке — значение колонки вправе отличаться, смысл несёт пояснение
-                tail = pair_tail(cell)
                 if tail and _plain_chars(tail) not in group_text:
                     text = f"пояснение «{_norm_cell(tail)}» не найдено"
                     if note is not None:
@@ -550,6 +648,19 @@ def check_attribute_rows(source_text: str, cards: List[Tuple[str, str]], targets
                     else:
                         bad.append(f"«{shown}»: {text}")
                 for label, src_v, card_v in zip(("обязательность", "уникальность"), want, row.pair):
+                    if src_v is None:
+                        continue          # колонки в источнике нет или она пуста
+                    if pair_col is None:
+                        # знаки источника вместо слов (объявленная словарная эвристика, реестр в
+                        # README прибора канона): «+» — «да», прочерк — «нет» или прочерк
+                        if src_v == "+" and card_v == "да":
+                            pluses.append(f"{shown} — {label}")
+                            continue
+                        if _is_dash(src_v) and (card_v is None or _is_dash(card_v)):
+                            continue
+                        if _is_dash(src_v) and card_v == "нет":
+                            dashes.append(f"{shown} — {label}")
+                            continue
                     if card_v is not None and _fold_homoglyphs(card_v) == _fold_homoglyphs(src_v):
                         continue
                     if tail and _plain_chars(tail) in group_text:
@@ -561,7 +672,7 @@ def check_attribute_rows(source_text: str, cards: List[Tuple[str, str]], targets
                         fixed.append(note.warning(f"{label} — {src_v}"))
                     else:
                         bad.append(text)
-            for text in _foreign_refs(r, row, targets, own_ids, own_names, has_attr):
+            for text in _foreign_refs(r, row, targets, own_ids, own_names, has_attr, titles):
                 if note is not None:
                     fixed.append(note.warning(text))
                 else:
@@ -587,6 +698,14 @@ def check_attribute_rows(source_text: str, cards: List[Tuple[str, str]], targets
     if moved:
         report.append(f"i обязательность и уникальность не сверены: строка атрибута — в другой карточке "
                       f"модели данных ×{len(moved)} ({'; '.join(moved[:5])})")
+    if pluses:
+        report.append(f"i знак «+» источника прочитан как «да» ×{len(pluses)} ({'; '.join(pluses[:5])})")
+    if dashes:
+        report.append(f"i прочерк источника записан в карточке словом «нет» ×{len(dashes)} "
+                      f"({'; '.join(dashes[:5])}) — прочерк может значить и «не задано»")
+    if skipped:
+        report.append(f"i заголовки групп реквизитов источника, не атрибуты ×{len(skipped)} "
+                      f"({'; '.join(skipped)})")
     if unread:
         report.append(f"i обязательность и уникальность не разобраны в ячейке источника ×{len(unread)} "
                       f"({'; '.join(unread[:3])})")
@@ -643,6 +762,54 @@ def lost_passport_blocks(cell_html: str, texts: List[str], targets: Targets,
             continue
         lost.append(_shown_block(_norm_labels(block)))
     return lost
+
+
+def blocks_not_inside(cell_html: str, texts: List[str], targets: Targets
+                      ) -> Tuple[List[str], List[str]]:
+    """(блоки ячейки, которых нет в карточках; блоки, стоящие внутри более длинного элемента).
+
+    Внутри — целиком: слева граница слова, справа конец или знак препинания, кроме «(». Элемент,
+    равный другому блоку той же ячейки, не в счёт: остался «X (Этап 1)» — удалённый «X» не найден."""
+    lost = lost_passport_blocks(cell_html, texts, targets)
+    if not lost:
+        return [], []
+    cell = cell_text(BeautifulSoup(protect_token_tags(cell_html), "html.parser"))
+    blocks: Set[str] = set()
+    for b in _BR_RE.split(cell):
+        key = _inside_key(_norm_labels(re.sub(r"^(?:&nbsp;)+", "", b)))
+        blocks |= {key, _drop_first_tag(key)}
+    elements = {e for t in texts for e in _inside_elements(t)} - blocks
+    gone: List[str] = []
+    inside: List[str] = []
+    for b in lost:
+        key = _inside_key(b)
+        # без тега — только там, где у элемента карточки перед названием нет другого тега
+        pat = re.compile(rf"(?<![^\W_])(?:{re.escape(key)}|(?<!\])(?<!\] ){re.escape(_drop_first_tag(key))})"
+                         r"(?=$|\s*[.,;:)»\"—-])")
+        (inside if any(pat.search(e) for e in elements) else gone).append(b)
+    return gone, inside
+
+
+def _inside_key(text: str) -> str:
+    t = _fold_homoglyphs(_DASH_RE.sub("-", _norm_cell(_CARD_ID_IN_LINK_RE.sub("[", text))))
+    return re.sub(r"\s+", " ", _QUOTES_RE.sub("", t)).strip(" .,;:-")
+
+
+def _drop_first_tag(key: str) -> str:
+    return re.sub(r"^\[[^\[\]]*\]\s*(?=\S)", "", key)
+
+
+@_fs.memoize(copy=set)
+def _inside_elements(text: str) -> Set[str]:
+    """Абзацы, пункты и части ячеек карточки с пробелами — для поиска блока внутри элемента."""
+    body = blank_code(strip_html_comments(frontmatter_split(text)[1]), inline=False)
+    out: Set[str] = set()
+    for ln in body.splitlines():
+        s = ln.strip()
+        if s and not s.startswith("#"):
+            for part in (table_cells(s) if s.startswith("|") else [s]):
+                out |= {_inside_key(x) for x in _BR_RE.split(part)}
+    return out - {""}
 
 
 def _norm_labels(block: str) -> str:

@@ -7,12 +7,13 @@ from pathlib import Path
 import pytest
 
 from app.scripts.CI.kitcheck.checks.card_deviation import (
-    DEVIATION_PREFIX, Corrections, apply_notes, blank_corrections, find_corrections)
-from app.scripts.CI.kitcheck.checks.card_model import Targets, attr_keys, check_attribute_rows
+    DEVIATION_PREFIX, Corrections, apply_notes, apply_notes_to_pages, blank_corrections, find_corrections)
+from app.scripts.CI.kitcheck.checks.card_model import (
+    Targets, attr_keys, blocks_not_inside, check_attribute_rows)
 from app.scripts.CI.kitcheck.checks.card_run import run_check
 from app.scripts.CI.kitcheck.checks.card_source import source_role_literals, split_pair
 from app.scripts.CI.kitcheck.columns import (
-    is_number_column, is_pair_column, is_row_number, validate_columns)
+    is_number_column, is_pair_column, is_row_number, is_uniqueness_column, validate_columns)
 from app.scripts.CI.kitcheck.html import (
     _norm_cell, _plain, _strip_markdown_links, drop_link_tags, expand_grid, find_top_tables)
 
@@ -558,3 +559,240 @@ def test_correction_without_address_is_info_but_without_decision_is_warning():
     for bad in ("решение акцептующего", "согласовано 2026-12-16"):
         items, rep = find_corrections([("a.md", par.format(bad))], {"ENT-001"})
         assert not items and rep[0].startswith("предупреждение: заметка об исправлении без даты")
+
+
+# ───────────────────────── раздельные колонки «Обязательность» и «Уникальность» источника
+
+APART = ("№", "Наименование поля", "Тип поля", "Описание поля", "Обязательность", "Уникальность")
+
+
+def _apart(*rows, header=APART) -> str:
+    return _html(header, *rows)
+
+
+def _rows(source: str, card_rows: str, catalogue=()):
+    cards = [("ENT-001", _card("ENT-001", PAGE, "Т", ATTR_HEAD + card_rows))]
+    rep, ok = check_attribute_rows(source, cards, Targets(), cards + list(catalogue))
+    return "\n".join(rep), ok
+
+
+@pytest.mark.parametrize("title, good", [
+    ("Уникальность", True), ("**Уникаль-ность**", True), ("Уник.", True),
+    ("Уникальный код записи", False), ("Обязательность / Уникальность", False), ("Код", False),
+])
+def test_uniqueness_column_title(title, good):
+    assert is_uniqueness_column(title) is good
+
+
+@pytest.mark.parametrize("obl, uniq, good", [
+    ("Да", "Нет", True), ("Нет", "Нет", False), ("Да", "Да", False)])
+def test_separate_columns_are_compared_by_row(obl, uniq, good):
+    rep, ok = _rows(_apart(("1", "Вес", "Число", "Вес груза", obl, uniq)), "| Вес | | Число | Да | Нет | Вес груза |\n")
+    assert ok is good, rep
+    if not good:
+        assert "«Вес»" in rep and BAD in rep, rep
+
+
+def test_missing_attribute_of_separate_columns_is_rejected():
+    rep, ok = _rows(_apart(("1", "Вес", "Число", "Вес груза", "Да", "Нет"), ("2", "Цвет", "Строка", "Цвет", "Нет", "Нет")),
+                    "| Вес | | Число | Да | Нет | Вес груза |\n")
+    assert not ok and "«Цвет»" in rep, rep
+
+
+def test_only_one_of_the_columns_is_in_the_source():
+    """Колонки уникальности в источнике нет — сверяется одна обязательность."""
+    src = _apart(("1", "Вес", "Число", "Вес груза", "Да"), header=APART[:5])
+    assert _rows(src, "| Вес | | Число | Да | Да | Вес груза |\n")[1]
+    assert not _rows(src, "| Вес | | Число | Нет | Да | Вес груза |\n")[1]
+
+
+@pytest.mark.parametrize("sign, card, good, line", [
+    ("+", "Да", True, "i знак «+» источника прочитан как «да» ×1 (Вес — уникальность)"),
+    ("+", "Нет", False, ""),
+    ("-", "Нет", True, "i прочерк источника записан в карточке словом «нет» ×1 (Вес — уникальность)"),
+    ("—", "-", True, ""),
+    ("-", "Да", False, ""),
+])
+def test_signs_of_the_source(sign, card, good, line):
+    rep, ok = _rows(_apart(("1", "Вес", "Число", "Вес груза", "Да", sign)), f"| Вес | | Число | Да | {card} | Вес груза |\n")
+    assert ok is good, rep
+    assert line in rep and ("прочерк источника" in rep) is (line.startswith("i прочерк")), rep
+
+
+# ───────────────────────── заголовок группы реквизитов — не атрибут
+
+WEIGHT, WEIGHT_CARD = ("2", "Вес", "Число", "Вес груза", "Да", "Нет"), "| Вес | | Число | Да | Нет | Вес груза |\n"
+
+
+@pytest.mark.parametrize("group", [
+    ("1", "Реквизиты груза", "Реквизиты груза", "Реквизиты груза", "Нет", "-"),
+    ("", "Реквизиты груза", "Реквизиты груза", "Свой текст", "Реквизиты груза", "Реквизиты груза"),
+    ("", "Реквизиты груза", "", "", "", ""),
+])
+def test_group_heading_is_not_an_attribute(group):
+    rep, ok = _rows(_apart(group, WEIGHT), WEIGHT_CARD)
+    assert ok and "i заголовки групп реквизитов источника, не атрибуты ×1 (Реквизиты груза)" in rep, rep
+
+
+@pytest.mark.parametrize("row", [
+    ("1", "Цвет", "", "", "Да", ""),                # только название и обязательность
+    ("1", "Цвет", "", "", "", "Да"),                # только название и уникальность
+    ("1", "Дата", "Дата", "", "Да", "Нет"),         # тип равен названию
+    ("1", "Цвет", "", "", "", ""),                  # номер есть, подпунктов нет
+])
+def test_attribute_with_few_cells_is_not_a_group(row):
+    rep, ok = _rows(_apart(row, WEIGHT), WEIGHT_CARD)
+    assert "заголовки групп" not in rep, rep
+    if any(row[4:]):
+        assert not ok and f"«{row[1]}»" in rep, rep
+
+
+def test_attribute_with_only_multiplicity_is_not_a_group():
+    src = _apart(("", "Цвет", "", "", "", "", "0..1"), WEIGHT + ("1",), header=APART + ("Кратность",))
+    assert "заголовки групп" not in _rows(src, WEIGHT_CARD)[0]
+
+
+@pytest.mark.parametrize("heading, child, good", [
+    ("### Подпись", "1.1", True), ("**Подпись** — структура реквизитов.", "1.1", True),
+    ("Подпись груза.", "1.1", False), ("### Подпись", "2", False)])
+def test_group_with_own_type_needs_heading_in_card_and_children(heading, child, good):
+    src = _apart(("1", "Подпись", "Структура", "", "Да", "Нет"), (child,) + WEIGHT[1:])
+    body = f"{heading}\n\n{ATTR_HEAD}{WEIGHT_CARD}"
+    rep, ok = check_attribute_rows(src, [("ENT-001", _card("ENT-001", PAGE, "Т", body))], Targets(), [])
+    assert ok is good, rep
+
+
+# ───────────────────────── сущность названа в источнике текстом
+
+@pytest.mark.parametrize("cid, good", [("ENT-002", True), ("ENT-003", False)])
+def test_entity_named_by_title_in_the_source(cid, good):
+    cat = [(c, _card(c, p, t, ATTR_HEAD + "| Номер | | Строка | Да | Нет | Номер |\n"))
+           for c, p, t in (("ENT-002", PALLET_PAGE, "[Склад] Паллета"), ("ENT-003", WORKER_PAGE, "Кладовщик"))]
+    src = _apart(("1", "Код", "Строка", 'Равен "Паллета". &lt;Номер&gt;', "Да", "Нет"))
+    own = "| Номер | | Строка | Да | Нет | Свой номер |\n"        # одноимённый реквизит своей карточки
+    rep, ok = _rows(src, f"{own}| Код | | Строка | Да | Нет | Равен {cid}.«Номер» |\n", cat)
+    assert ok is good, rep
+
+
+# ───────────────────────── тяжёлые ячейки, которых сторож не нашёл в таблицах: ⚠
+
+def test_block_inside_a_longer_element():
+    cell = '<ul><li><a href="a.md">Приём груза</a></li></ul>'
+    for text, gone, inside in (
+            ("- запись — [FUN-01 Приём груза](a.md);", [], ["Приём груза"]),
+            ("- [FUN-01 Приём груза](a.md)", [], []),
+            ("- [FUN-01 Приём груза](a.md) (Этап 1)", ["Приём груза"], []),
+            ("- [FUN-02 Приём груза со склада](a.md)", ["Приём груза"], []),
+            ("- [FUN-03 Повторный неприём груза](a.md)", ["Приём груза"], [])):
+        assert blocks_not_inside(cell, [text], Targets()) == (gone, inside), text
+
+
+def test_removed_item_is_not_found_in_its_longer_neighbour():
+    """Из пунктов «X» и «X (Этап 1)» удалён первый: второй его не закрывает."""
+    cell = '<ul><li><a href="a.md">Приём груза</a></li><li><a href="a.md">Приём груза</a> (Этап 1)</li></ul>'
+    both = "- [FUN-01 Приём груза](a.md)\n- [FUN-01 Приём груза](a.md) (Этап 1)"
+    assert blocks_not_inside(cell, [both], Targets()) == ([], [])
+    assert blocks_not_inside(cell, [both.splitlines()[1]], Targets()) == (["Приём груза"], [])
+
+
+@pytest.mark.parametrize("items", [("Приёмка ведётся ночью", "Выдача ведётся днём"),
+                                   ("Приёмка ведётся ночью, кроме выходных и праздничных дней, по графику склада",
+                                    "Выдача ведётся днём, кроме выходных и праздничных дней, по графику склада")])
+def test_skipped_passport_cell_loss_is_a_warning(tmp_path, items):
+    """Ячейка разложена по разделам карточки: сторож таблиц её не видит, длина ячейки не важна."""
+    src = ("<table><tr><td>Порядок</td><td><ul>" + "".join(f"<li>{x}</li>" for x in items) + "</ul></td></tr></table>\n\n"
+           + _html(HDR, *ROWS))
+    full = "\n".join(f"- {x}" for x in items)
+    for n, (text, warn) in enumerate(((full, False), (f"- {items[0]}", True))):
+        rep, ok = _kit(tmp_path / str(n), src, f"## Порядок\n\n{text}\n\n{_body()}")
+        line = "предупреждение: паспорт модели данных — в карточке не найдены абзацы и пункты"
+        assert (line in rep) is warn, rep
+        assert not warn or items[1] in rep.split(line)[1].splitlines()[0], rep
+
+
+def test_lost_item_without_table_is_only_a_warning(tmp_path):
+    src = ("<table><tr><td>Порядок</td><td><ul><li>Приёмка ночью</li><li>Выдача днём</li></ul></td></tr></table>\n\n"
+           + _html(HDR, *ROWS))
+    rep, ok = _kit(tmp_path, src, f"## Порядок\n\n- Приёмка ночью\n\n{_body()}")
+    assert ok and "Выдача днём" in rep, rep
+
+
+# ───────────────────────── заметка «Не перенесено…» и дополнительные страницы карточки
+
+def _note(element: str) -> str:
+    return f"Не перенесено как санкционированное отклонение, решение владельца 2026-12-16: {element}. Почему: …"
+
+
+def _pages(element: str, main: str, *extra):
+    """Текст главной, строки отчёта, изменённые дополнительные; extra — (title, тело)."""
+    page = _src(PAGE, "Накладная", main)
+    text, rep, _cut, changed = apply_notes_to_pages(
+        page, [("c.md", _note(element))], None, [(n, _src(str(n), t, b)) for n, (t, b) in enumerate(extra)])
+    return text != page, "\n".join(rep), changed
+
+
+ROW_A, ROW_B = _apart(("1", "Комментарий", "Строка", "Текст", "Да", "Нет")), _apart(
+    ("7", "Комментарий", "Строка", "Другой", "Нет", "Нет"), ("8", "Код", "Строка", "Код", "Да", "Нет"))
+
+
+def test_note_takes_the_row_of_the_main_page_first():
+    main, rep, changed = _pages("строка «Комментарий»", ROW_A, ("Паллета", ROW_B))
+    assert main and not changed and "доп. страница" not in rep, rep
+
+
+def test_note_takes_the_row_of_the_only_additional_page():
+    main, rep, changed = _pages("строка «Код»", ROW_A, ("Паллета", ROW_B), ("Стеллаж", ROW_A))
+    assert not main and list(changed) == [0], rep
+    assert "Другой" in changed[0] and "<td>Код</td>" not in changed[0]
+    assert "строка «Код» (доп. страница «Паллета», строк источника 1)" in rep, rep
+
+
+def test_note_takes_nothing_when_several_additional_pages_have_it():
+    main, rep, changed = _pages("строка «Комментарий»", "Текст.", ("Паллета", ROW_B), ("Стеллаж", ROW_A))
+    assert not main and not changed and DEVIATION_PREFIX not in rep, rep
+    assert "на нескольких дополнительных страницах, ничего не снято: «Паллета»; «Стеллаж»" in rep, rep
+
+
+@pytest.mark.parametrize("title, key", [("Паллета", 0), ("[Склад] Стеллаж «А»; ряд 1.2", 1)])
+def test_note_names_the_page(title, key):
+    main, rep, changed = _pages(f"строка «Комментарий» страницы «{title}»; строка «Код»", ROW_A,
+                                ("Паллета", ROW_B), ("[Склад] Стеллаж «А»; ряд 1.2", ROW_A))
+    assert not main and key in changed and "Комментарий" not in changed[key], rep
+    assert "Код" not in changed[0], rep          # второй элемент перечня прочитан
+
+
+def test_note_names_the_main_page_and_an_unknown_page():
+    main, rep, changed = _pages("строка «Комментарий» страницы «Накладная»", ROW_A, ("Паллета", ROW_B))
+    assert main and not changed, rep
+    main, rep, changed = _pages("строка «Комментарий» страницы «Весы»", ROW_A, ("Паллета", ROW_B))
+    assert not main and not changed and "страницы «Весы» у карточки нет, ничего не снято" in rep, rep
+
+
+def test_named_page_without_the_element_takes_nothing():
+    main, rep, changed = _pages("строка «Код» страницы «Накладная»", ROW_A, ("Паллета", ROW_B))
+    assert not main and not changed and "в источнике не найдено" in rep, rep
+
+
+@pytest.mark.parametrize("element, gone", [("шаг 2 страницы «Паллета»", "Шаг 2"), ("раздел «Права» страницы «Паллета»", "Права")])
+def test_step_and_section_of_a_named_page(element, gone):
+    body = "# Права\n\nТекст.\n\n# Процесс\n\n**Шаг 1:** Первый.\n\n**Шаг 2:** Второй.\n"
+    main, rep, changed = _pages(element, body, ("Паллета", body))
+    assert not main and gone not in changed[0], rep
+
+
+def test_note_removes_the_row_of_an_additional_page_from_all_checks(tmp_path):
+    extra = {"700050": _html(HDR, ("1", "Цвет", "Строка", "Цвет", "Да / Нет"))}
+    rep, ok = _kit(tmp_path / "a", _html(HDR, *ROWS), _body() + "\n## Доп 0\n\nТекст.\n", pages=[PAGE, "700050"], extra_src=extra)
+    assert not ok and "«Цвет»" in rep, rep
+    rep, ok = _kit(tmp_path / "b", _html(HDR, *ROWS), _note("строка «Цвет»") + "\n\n" + _body() + "\n## Доп 0\n\nТекст.\n",
+                   pages=[PAGE, "700050"], extra_src=extra)
+    assert ok and "доп. страница «Доп 0»" in rep, rep
+
+
+def test_note_about_one_attribute_keeps_the_namesake_of_another_page(tmp_path):
+    """Решение о строке главной страницы не снимает одноимённую строку дополнительной."""
+    extra = {"700050": _html(HDR, ("1", "Цвет", "Строка", "Цвет", "Да / Нет"))}
+    main = _html(HDR, *ROWS, ("6", "Цвет", "Строка", "Цвет", "Нет / Нет"))
+    rep, ok = _kit(tmp_path, main, _note("строка «Цвет»") + "\n\n" + _body() + "\n## Доп 0\n\nТекст.\n",
+                   pages=[PAGE, "700050"], extra_src=extra)
+    assert not ok and "«Цвет»" in rep, rep

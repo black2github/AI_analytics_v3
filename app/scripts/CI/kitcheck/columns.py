@@ -310,6 +310,11 @@ def is_number_column(title: str) -> bool:
     return _NUMBER_TITLE_RE.fullmatch(re.sub(r"[\s*_]+", "", _title_key(title))) is not None
 
 
+def is_uniqueness_column(title: str) -> bool:
+    """Колонка уникальности отдельно от обязательности: «Уникальность», «Уникаль-ность», «Уник.»."""
+    return re.fullmatch(r"уник[а-я]*(?:-\s*[а-я]+)?\.?", _title_key(title).strip("*_ ")) is not None
+
+
 def is_row_number(cell: str) -> bool:
     """Значение — номер строки («3», «1.2») или пусто, а не код, который карточка обязана нести."""
     v = re.sub(r"[\s*_]+", "", cell)

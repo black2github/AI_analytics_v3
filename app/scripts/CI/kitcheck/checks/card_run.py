@@ -37,10 +37,10 @@ from .card_steps import (
     check_nesting_depth, check_step_body_structure, check_step_markers
 )
 from .card_deviation import (
-    Corrections, apply_notes as apply_deviation_notes, blank_corrections, blank_notes, find_corrections
+    Corrections, apply_notes_to_pages, blank_corrections, blank_notes, find_corrections
 )
 from .card_model import (
-    ModelText, Targets, attr_keys, check_attribute_rows, lost_passport_blocks
+    ModelText, Targets, attr_keys, blocks_not_inside, check_attribute_rows, lost_passport_blocks
 )
 
 # предфильтр заметки об отклонении: без этих слов в карточках группы разбор не вызывается
@@ -292,6 +292,7 @@ def run_check(files: List[Path], source_path: Optional[Path],
     # всех сверок, абзац заметки — из текстов карточек; без заметки ничего не вызывается
     dev_report: List[str] = []
     dev_notes = False
+    page_texts: Dict[Path, str] = {}
     if src_text is not None:
         dev_cards = [(f.name, _fs.read_text(f, encoding="utf-8")) for f in files]
         if any(_DEVIATION_HINT_RE.search(t) for _n, t in dev_cards):
@@ -299,7 +300,11 @@ def run_check(files: List[Path], source_path: Optional[Path],
             dev_steps = set()
             for _n, t in dev_cards:
                 dev_steps |= set(_step_bodies(blank_notes(t).splitlines()))
-            src_text, dev_report, _cut = apply_deviation_notes(src_text, dev_cards, dev_steps)
+            extras = dict.fromkeys(list(amnesty_sources or [])
+                                   + [p for p, _o in group_extra_sources or []])
+            src_text, dev_report, _cut, page_texts = apply_notes_to_pages(
+                src_text, dev_cards, dev_steps,
+                [(p, _fs.read_text(p, encoding="utf-8", errors="replace")) for p in extras if p.is_file()])
     pardon_text = (apply_critic(strip_history(
         _fs.read_text(pardon_source, encoding="utf-8")))
                    if src_text is None and pardon_source is not None
@@ -365,7 +370,7 @@ def run_check(files: List[Path], source_path: Optional[Path],
         card_text, combined = blank_notes(card_text), blank_notes(combined)
     # проверки — реестр SOURCE_CHECKS (ядро kitcheck.core): порядок реестра —
     # порядок строк отчёта, вердикт — в run_checks
-    fx = _SourceCtx(files=files, source_path=source_path, min_valid_pct=min_valid_pct, docs_root=docs_root, soft_markers=soft_markers, pardon_source=pardon_source, amnesty_sources=amnesty_sources, card_text=card_text, combined=combined, main_file=main_file, src_text=src_text, allow_sibling_docs=allow_sibling_docs, inventory=inventory, group_extra_sources=group_extra_sources, call_cards=call_cards, mention_tags=mention_tags, mention_labels=mention_labels, mention_export=mention_export, mention_waived=mention_waived, mention_inventory=mention_inventory)
+    fx = _SourceCtx(files=files, source_path=source_path, min_valid_pct=min_valid_pct, docs_root=docs_root, soft_markers=soft_markers, pardon_source=pardon_source, amnesty_sources=amnesty_sources, card_text=card_text, combined=combined, main_file=main_file, src_text=src_text, allow_sibling_docs=allow_sibling_docs, inventory=inventory, group_extra_sources=group_extra_sources, call_cards=call_cards, mention_tags=mention_tags, mention_labels=mention_labels, mention_export=mention_export, mention_waived=mention_waived, mention_inventory=mention_inventory, page_texts=page_texts)
     f_lines, f_ok = run_checks(SOURCE_CHECKS, fx)
     report.extend(f_lines)
     ok = ok and f_ok
@@ -396,6 +401,7 @@ class _SourceCtx:
     inventory: object = None
     group_extra_sources: object = None
     call_cards: object = None
+    page_texts: object = None       # доп. страницы, из которых заметка сняла названное: путь → текст
     mention_tags: object = frozenset()
     mention_labels: object = None
     mention_export: object = None
@@ -541,7 +547,7 @@ def _rc_source_cell_completeness(fx: "_SourceCtx") -> Tuple[List[str], bool]:
         pages = [(fx.source_path, src_text, "")]
         mains = _main_page_index(Path(docs_root)) if docs_root is not None else {}
         for p, owner in _table_literal_extras(fx):
-            p_text = _fs.read_text(p, encoding="utf-8", errors="replace")
+            p_text = _extra_text(fx, p)
             # страница другой карточки (обзор модели данных перечисляет страницы сущностей) — её
             # строки сверены у той карточки
             if owner is None and not set(mains.get(_page_id_of(p_text), [])) - set(files):
@@ -802,6 +808,12 @@ def _table_literal_extras(fx: "_SourceCtx") -> List[Tuple[Path, Optional[Path]]]
     return out
 
 
+def _extra_text(fx: "_SourceCtx", page: Path) -> str:
+    """Текст доп. страницы для сверки: без элементов, снятых заметкой об отклонении."""
+    return ((fx.page_texts or {}).get(page)
+            or _fs.read_text(page, encoding="utf-8", errors="replace"))
+
+
 def _json_schema_source(source_path) -> Tuple[Optional[object], List[str]]:
     """Источник --source — схема JSON владельца (постановка прибору 2026-12-11): файл .json с
     признаком схемы `is_schema_file` (один дом признака — сторож «Приложенные артефакты»), не
@@ -926,7 +938,7 @@ def _rc_source_comparison(fx: "_SourceCtx") -> Tuple[List[str], bool]:
                 f"доп. страниц не применяется к {_NO_LITERALS_TYPES[m_type.group(1)]}"]
             extra_sources = []
         for p, owner in extra_sources:
-            p_text = _fs.read_text(p, encoding="utf-8", errors="replace")
+            p_text = _extra_text(fx, p)
             p_rep, p_ok = check_source_tables(
                 combined, p_text, thin_call=_owner_thin(owner), linked_calls=linked_calls,
                 thin_label=_owner_label(owner), base_contract=is_base,
@@ -1063,7 +1075,9 @@ def _rc_source_comparison(fx: "_SourceCtx") -> Tuple[List[str], bool]:
             passport_rows=passport_row_keys(contract_cards),
             lost_blocks=((lambda cell, outside_tables=False: lost_passport_blocks(
                 cell, model.group_texts, model.targets(fx.source_path), outside_tables))
-                if model else None))
+                if model else None),
+            inside_blocks=((lambda cell: blocks_not_inside(
+                cell, model.group_texts, model.targets(fx.source_path))) if model else None))
         report.extend(hc_report)
         ok = ok and hc_ok
         # К-25d: профили вынесенных лейбл-секций против эталона
@@ -1153,7 +1167,7 @@ def _rc_source_comparison(fx: "_SourceCtx") -> Tuple[List[str], bool]:
                                   re.M) for f in files)
             # доп. страницы неглавных файлов группы — так же (замечание ОНБ-В 72, 2026-11-07)
             for p, owner in _table_literal_extras(fx):
-                p_text = _fs.read_text(p, encoding="utf-8", errors="replace")
+                p_text = _extra_text(fx, p)
                 # карточки самой доп. страницы — к карточкам главной, как было
                 p_art = list(page_art or [])
                 p_art += [a for a in _page_cards(docs_root, _page_id_of(p_text), files,

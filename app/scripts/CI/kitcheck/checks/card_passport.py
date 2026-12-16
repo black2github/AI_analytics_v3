@@ -285,7 +285,8 @@ def check_heavy_cells(card_text: str,
                       passport_rows_ok: bool = False,
                       card_type: str = "",
                       passport_rows: Optional[Dict[str, str]] = None,
-                      lost_blocks=None) -> Tuple[List[str], bool]:
+                      lost_blocks=None,
+                      inside_blocks=None) -> Tuple[List[str], bool]:
     """К-29: начало/середина содержимого тяжёлой ячейки не должны жить
     внутри одной |-строки карточки (пробы по трём смещениям — замена
     текста ссылки в одной из зон не прячет коллапс).
@@ -310,14 +311,18 @@ def check_heavy_cells(card_text: str,
     lost_blocks — ячейка → абзацы и пункты, которых нет в карточках модели данных группы
     (card_model.lost_passport_blocks). Строка паспорта карточки типа `data-model` законна (шаблон
     data-model.md: паспорт переносится таблицей) только вместе с полнотой: ненайденный абзац — ✗ с
-    его текстом (2026-12-16). Хватает одной пробы: остальные рвёт снятый тег сервиса."""
+    его текстом (2026-12-16). Хватает одной пробы: остальные рвёт снятый тег сервиса.
+
+    inside_blocks — ячейка → (блоки, которых нет; блоки внутри более длинного элемента) карточек
+    модели данных (card_model.blocks_not_inside): ячейки, которые сторож иначе пропускает — без
+    единой пробы в таблицах и короче порога, — сверяются на полноту, уровень ⚠."""
     heavy = heavy_source_cells(src_text)
     if not heavy:
         return [], True
     lines = card_text.splitlines()
     table_lines = [_norm_cell(ln) for ln in lines
                    if ln.lstrip().startswith("|")]
-    if not table_lines:
+    if not table_lines and inside_blocks is None:
         return [], True
     widths = _table_widths(lines)
     # текст вне таблиц одной строкой: пробы режутся по схлопнутому
@@ -336,12 +341,22 @@ def check_heavy_cells(card_text: str,
     model_rows = 0
     model_lost: List[str] = []
     part_lost: List[str] = []
+    gone: List[str] = []
+    within: List[str] = []
+
+    def completeness(cell: str) -> None:
+        if inside_blocks is not None:
+            no, yes = inside_blocks(cell)
+            gone.extend(b for b in no if b not in gone)
+            within.extend(b for b in yes if b not in within)
+
     whole_outside = False
     for cell in heavy:
         plain = _norm_cell(re.sub(r"^[ \t]*[-+*] ", "",
                                   html_fragment_to_markdown(cell),
                                   flags=re.M))
         if len(plain) < 120:
+            completeness(cell)
             continue
         probes = [p for p in (plain[0:40], plain[40:80],
                               plain[len(plain) // 2:len(plain) // 2 + 40])
@@ -349,6 +364,7 @@ def check_heavy_cells(card_text: str,
         in_rows = [sum(1 for p in probes if p in tl) for tl in table_lines]
         hits = [p for p in probes if any(p in tl for tl in table_lines)]
         if not hits:
+            completeness(cell)
             continue
         multi = [k for k, cnt in enumerate(in_rows) if cnt >= 2]
         own = passport_rows or {}
@@ -396,6 +412,12 @@ def check_heavy_cells(card_text: str,
         notes.append(f"i К-29: фрагмент тяжёлой ячейки источника в строке md-таблицы ×{single} "
                      f"(фрагмент: …{single_sample[:50]!r}…) — {'содержимое ячейки целиком' if whole_outside else 'одна проба из трёх, содержимое ячейки'} "
                      "есть вне таблиц: совпадение, не расплющивание")
+    if within:
+        notes.append(f"i паспорт модели данных: блоки ячеек источника внутри более длинных пунктов карточки "
+                     f"×{len(within)} ({'; '.join(b[:60] for b in within[:4])})")
+    if gone:
+        notes.append(f"предупреждение: паспорт модели данных — в карточке не найдены абзацы и пункты ячеек "
+                     f"источника ×{len(gone)}: " + "; ".join(repr(b[:160]) for b in gone[:8]))
     if model_lost:
         notes.append(f"паспорт модели данных: в карточке нет абзацев и пунктов ячейки источника "
                      f"×{len(model_lost)} ✗ НИЖЕ ПОРОГА")

@@ -25,6 +25,11 @@
   ячейка — номер строки или пусто: строка адресуется ещё и первой следующей ячейкой с названием
   (2026-12-16); адрес по номеру («строка «6»») действует. Имя стоит в нескольких строках или
   таблицах страницы — снимаются все, их число — в отчёте.
+- Страницы карточки (2026-12-16): элемент ищется на главной; на главной нет — снимается с
+  единственной дополнительной, где он есть, её название — в отчёте; есть на нескольких
+  дополнительных — не снимается ничего, предупреждение называет страницы. Страница названа —
+  «строка «Комментарий» страницы «<title>»», так же «шаг» и «раздел», — снимается только с неё;
+  такой страницы у карточки нет — предупреждение.
 - Абзац заметки «Не перенесено … санкционированное отклонение …» вырезается из текстов
   карточек группы перед сверкой: ни его «шаг 0», ни его цитаты потерю не закрывают.
 - Видимость: на группу — строка «предупреждение: санкционированное отклонение …» с элементами
@@ -60,6 +65,8 @@ _DECISION_RE = re.compile(r"(?<![\w-])решени", re.I)
 _DATE_RE = re.compile(r"(?<![\d.-])(\d{4}-\d{2}-\d{2}|\d{2}\.\d{2}\.\d{4})(?![\d-])")
 _EL_STEP_RE = re.compile(r"^шаг(?:и)?\s+(№?\s*\d+(?:\.\d+)*(?:\s*,\s*№?\s*\d+(?:\.\d+)*)*)$", re.I)
 _EL_NAMED_RE = re.compile(r"^(раздел|строка)\s+«([^«»]+|[^«»]*(?:«[^«»]*»[^«»]*)+)»$", re.I)
+# «строка «Комментарий» страницы «[Сервис] Заявка»» — страница названа явно
+_EL_PAGE_RE = re.compile(r"^(.*?»|шаг.*?)\s+страницы\s+«([^«»]*(?:«[^«»]*»[^«»]*)*)»$", re.I)
 _NUM_RE = re.compile(r"\d+(?:\.\d+)*")
 _MD_HEAD_RE = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 _TR_RE = re.compile(r"<tr\b[^>]*>.*?</tr\s*>", re.I | re.S)
@@ -112,6 +119,24 @@ def _list_text(par: str, date_end: int) -> Optional[str]:
     return "".join(buf)
 
 
+def _split_page(raw: str) -> Tuple[str, Optional[str]]:
+    """Элемент перечня → (элемент без страницы, название страницы или None)."""
+    m = _EL_PAGE_RE.match(raw)
+    return (m.group(1), m.group(2).strip()) if m else (raw, None)
+
+
+def _split_list(lst: str) -> List[str]:
+    """Элементы перечня через «;» вне «…»."""
+    out, depth = [""], 0
+    for ch in lst:
+        depth = depth + 1 if ch == "«" else max(0, depth - 1) if ch == "»" else depth
+        if ch == ";" and depth == 0:
+            out.append("")
+        else:
+            out[-1] += ch
+    return out
+
+
 def parse_note(par: str) -> Optional[Tuple[str, List[Tuple[str, str, str]]]]:
     """(дата, элементы) или None — заметка без формулы, даты, слова «решение» или перечня."""
     if not (_SANCTIONED_RE.search(par) and _DECISION_RE.search(par)):
@@ -123,14 +148,15 @@ def parse_note(par: str) -> Optional[Tuple[str, List[Tuple[str, str, str]]]]:
     if not lst or not lst.strip():
         return None
     els: List[Tuple[str, str, str]] = []
-    for raw in (x.strip() for x in lst.split(";")):
+    for raw in (x.strip() for x in _split_list(lst)):
         if not raw:
             continue
-        ms = _EL_STEP_RE.match(raw)
+        element = _split_page(raw)[0]
+        ms = _EL_STEP_RE.match(element)
         if ms:
             els.extend(("шаг", n, raw) for n in _NUM_RE.findall(ms.group(1)))
             continue
-        mn = _EL_NAMED_RE.match(raw)
+        mn = _EL_NAMED_RE.match(element)
         if mn:
             els.append((mn.group(1).lower(), mn.group(2).strip(), raw))
             continue
@@ -378,55 +404,118 @@ def _counts(orig: str, pruned: str) -> Tuple[int, int]:
     return len(lit), len(men)
 
 
-def apply_notes(src_text: str, cards: List[Tuple[str, str]], card_steps: Optional[set] = None
-                ) -> Tuple[str, List[str], bool]:
-    """(источник без снятого, строки отчёта, снято ли что-нибудь). cards — [(имя, текст)]
-    карточек группы; card_steps — номера шагов, объявленных в карточках группы (без заметок):
-    шаг заметки, присутствующий в карточке, — предупреждение «заметка устарела»."""
+class _Page:
+    """Страница источника, из которой заметка снимает названное: строки вырезаются пустыми."""
+
+    def __init__(self, key, text: str):
+        from .card_source import _frontmatter_title
+        self.key, self.text = key, text
+        self.title = (_frontmatter_title(text) or "").strip()
+        self._start = _body_start(text)
+        self._lines = text.split("\n")
+        self._steps = _step_spans(self._lines, self._start)
+
+    def cut(self, kind: str, value: str, dry: bool = False) -> int:
+        """Число непустых строк названного элемента; dry — только сосчитать."""
+        if kind == "строка":
+            cur, n = "\n".join(self._lines), 0
+            for s, e, _a, _b in sorted(_row_spans(cur, self._start, _plain_name(value)), reverse=True):
+                n += sum(1 for x in cur[s:e].split("\n") if x.strip())
+                cur = cur[:s] + "\n" * cur.count("\n", s, e) + cur[e:]
+            if not dry:
+                self._lines = cur.split("\n")
+            return n
+        spans = (self._steps.get(value, []) if kind == "шаг"
+                 else _section_spans(self._lines, self._start, _plain_name(value)))
+        n = 0
+        for a, b in spans:
+            for i in range(a, b + 1):
+                n += self._lines[i].strip() != ""
+                if not dry:
+                    self._lines[i] = ""
+        return n
+
+    def take_counts(self) -> Tuple[int, int]:
+        """(литералов, теговых упоминаний), снятых с прошлого вызова."""
+        now = "\n".join(self._lines)
+        counts = _counts(self.text, now) if now != self.text else (0, 0)
+        self.text = now
+        return counts
+
+
+def _title_name(title: str) -> str:
+    return re.sub(r"[\"“”„«»]", "", _plain_name(title))
+
+
+def _page_of(main: _Page, extras: List[_Page], kind: str, value: str, named: Optional[str]
+             ) -> Tuple[Optional[_Page], str]:
+    """(страница, из которой снимать; причина, если снимать не с чего).
+
+    Страница названа в заметке — только она. Иначе главная; на главной элемента нет — единственная
+    дополнительная, где он есть. На нескольких дополнительных — ничего: одноимённые строки разных
+    страниц («Комментарий», «Код») — разные атрибуты, решение об одном другой не снимает."""
+    if named is not None:
+        same = [p for p in [main] + extras if p.title and _title_name(p.title) == _title_name(named)]
+        if not same:
+            return None, (f"страницы «{named}» у карточки нет, ничего не снято; страницы карточки: "
+                          + "; ".join(f"«{p.title}»" for p in [main] + extras))
+        if len(same) > 1:
+            return None, f"страниц с названием «{named}» у карточки {len(same)}, ничего не снято"
+        return same[0], ""
+    if not extras or main.cut(kind, value, dry=True):
+        return main, ""
+    found = [p for p in extras if p.cut(kind, value, dry=True)]
+    if len(found) > 1:
+        return None, ("есть на нескольких дополнительных страницах, ничего не снято: "
+                      + "; ".join(f"«{p.title}»" for p in found)
+                      + " — назовите страницу: «… страницы «<название>»»")
+    return (found[0] if found else main), ""
+
+
+def apply_notes_to_pages(src_text: str, cards: List[Tuple[str, str]], card_steps: Optional[set] = None,
+                         pages: Optional[list] = None) -> Tuple[str, List[str], bool, dict]:
+    """apply_notes для всех страниц карточки (2026-12-16): pages — [(ключ, текст)] дополнительных
+    страниц; четвёртое значение — {ключ: текст без снятого} изменённых дополнительных."""
     notes, report = find_notes(cards)
     if not notes:
-        return src_text, report, False
-    start = _body_start(src_text)
-    lines = src_text.split("\n")
-    steps = _step_spans(lines, start)
-    text = src_text
+        return src_text, report, False, {}
+    main = _Page(None, src_text)
+    extras = [_Page(key, text) for key, text in pages or []]
+    changed: dict = {}
     removed_any = False
     for note in notes:
         done: List[str] = []
         for kind, value, raw in note.elements:
-            cut = 0
-            if kind == "шаг":
-                if card_steps and value in card_steps:
-                    report.append(f"предупреждение: заметка об отклонении ({note.card}): шаг {value} "
-                                  "есть в карточке — заметка устарела, шаг сверяется как прежде")
-                    continue
-                for a, b in steps.get(value, []):
-                    for i in range(a, b + 1):
-                        cut += lines[i].strip() != ""
-                        lines[i] = ""
-            elif kind == "раздел":
-                for a, b in _section_spans(lines, start, _plain_name(value)):
-                    for i in range(a, b + 1):
-                        cut += lines[i].strip() != ""
-                        lines[i] = ""
-            else:   # строка таблицы
-                cur = "\n".join(lines)
-                spans = _row_spans(cur, start, _plain_name(value))
-                for s, e, a, b in sorted(spans, reverse=True):
-                    cut += sum(1 for x in cur[s:e].split("\n") if x.strip())
-                    cur = cur[:s] + "\n" * cur.count("\n", s, e) + cur[e:]
-                lines = cur.split("\n")
+            if kind == "шаг" and card_steps and value in card_steps:
+                report.append(f"предупреждение: заметка об отклонении ({note.card}): шаг {value} "
+                              "есть в карточке — заметка устарела, шаг сверяется как прежде")
+                continue
+            page, why = _page_of(main, extras, kind, value, _split_page(raw)[1])
+            if page is None:
+                report.append(f"предупреждение: заметка об отклонении ({note.card}): «{raw}» — {why}")
+                continue
+            cut = page.cut(kind, value)
             if cut:
-                done.append(f"{raw} (строк источника {cut})")
+                where = "" if page is main else f"доп. страница «{page.title}», "
+                done.append(f"{raw} ({where}строк источника {cut})")
+                if page is not main:
+                    changed[page.key] = page
             else:
                 report.append(f"предупреждение: заметка об отклонении ({note.card}): «{raw}» — в "
                               "источнике не найдено, по этому элементу ничего не снято")
         if done:
             removed_any = True
-            text_now = "\n".join(lines)
-            n_lit, n_men = _counts(text, text_now)
-            text = text_now
+            counts = [p.take_counts() for p in [main] + extras]
             report.append(f"{DEVIATION_PREFIX} (решение {note.date}, {note.card}): снято из сверки — "
                           + "; ".join(done)
-                          + f"; исключено литералов {n_lit}, теговых упоминаний {n_men}")
-    return "\n".join(lines), report, removed_any
+                          + f"; исключено литералов {sum(c[0] for c in counts)}, "
+                          f"теговых упоминаний {sum(c[1] for c in counts)}")
+    return main.text, report, removed_any, {k: p.text for k, p in changed.items()}
+
+
+def apply_notes(src_text: str, cards: List[Tuple[str, str]], card_steps: Optional[set] = None
+                ) -> Tuple[str, List[str], bool]:
+    """(источник без снятого, строки отчёта, снято ли что-нибудь). cards — [(имя, текст)]
+    карточек группы; card_steps — номера шагов, объявленных в карточках группы (без заметок):
+    шаг заметки, присутствующий в карточке, — предупреждение «заметка устарела»."""
+    return apply_notes_to_pages(src_text, cards, card_steps)[:3]
