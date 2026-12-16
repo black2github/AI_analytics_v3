@@ -288,7 +288,7 @@ def run(docs: Path, sources: Optional[Path],
         bundle: Optional[Path] = None,
         allow_sibling_docs: bool = False,
         inventory: Optional[Path] = None,
-        kit: Optional[str] = None) -> Tuple[List[str], bool]:
+        kit: Optional[str] = None, role=None) -> Tuple[List[str], bool]:
     """Прогон самопроверки комплекта: (строки отчёта, вердикт OK).
 
     Файлы комплекта и выгрузки читаются с диска один раз за прогон — через
@@ -300,14 +300,15 @@ def run(docs: Path, sources: Optional[Path],
     источников; "" — основной docs/): гейт передаёт его явно — он гоняет прибор на временной
     копии; None — определить по месту --docs и объявлениям (kit_of_run: в исходном репозитории —
     строка профиля предка, в целевом репозитории домена — name манифеста + каталог таблицы
-    «Комплекты команд»)."""
+    «Комплекты команд»). role — чей комплект, рабочего репозитория или репозитория документации
+    (source_profile.KitRole): гейт передаёт явно по той же причине; None — по месту --docs."""
     with _fs.session():
         kit_note = None
         if kit is None:
             kit, kit_note = kit_of_run(docs, sources)
         return _run_impl(docs, sources, strict, catalog, raw, introduced, include_nested, bundle,
                          allow_sibling_docs=allow_sibling_docs, inventory=inventory, kit=kit,
-                         kit_note=kit_note)
+                         kit_note=kit_note, role=role)
 
 
 def _mention_inventory(inv: Optional[Path]) -> Optional[Dict[str, Tuple[str, bool, str]]]:
@@ -388,7 +389,7 @@ def _run_impl(docs: Path, sources: Optional[Path],
               bundle: Optional[Path] = None,
               allow_sibling_docs: bool = False,
               inventory: Optional[Path] = None,
-              kit: str = "", kit_note: Optional[str] = None) -> Tuple[List[str], bool]:
+              kit: str = "", kit_note: Optional[str] = None, role=None) -> Tuple[List[str], bool]:
     # Два профиля (Р-8, 2026-08-22): командный (по умолчанию) — маркеры
     # сокращения предупреждением (3/3 ложняков на эталоне); полный
     # (--strict, прогоны держателей канона) — маркеры браком, как раньше.
@@ -769,7 +770,7 @@ def _run_impl(docs: Path, sources: Optional[Path],
                     fm_schema_issues=fm_schema_issues, groups=groups, idx=idx,
                     unsourced=unsourced, kit=kit, kit_note=kit_note, inventory=inventory,
                     mention_labels=m_labels, mention_with_sources=sources is not None,
-                    mention_waived=m_waived)
+                    mention_waived=m_waived, role=role)
     _k_lines, _k_ok = run_checks(KIT_CHECKS, _kctx)
     report.extend(_k_lines)
     n_ex_kit = sum(1 for ln in _k_lines if is_examples_signal(ln.strip()))
@@ -811,6 +812,7 @@ class _KitCtx:
     mention_with_sources: bool = False
     # снятое сторожами упоминаний: (вид, путь, текст) — строки i (_kc_mention_waived)
     mention_waived: List[Tuple[str, str, str]] = field(default_factory=list)
+    role: object = None  # чей комплект (source_profile.KitRole); None — по месту каталога
 
 
 def _kc_repo_root(ctx: "_KitCtx") -> Tuple[List[str], bool]:
@@ -953,11 +955,12 @@ def _kc_matrix_registry_and_debts(ctx: "_KitCtx") -> Tuple[List[str], bool]:
     return report, all_ok
 
 
-def _matrix_sync_report(docs: Path) -> Tuple[List[str], bool]:
+def _matrix_sync_report(docs: Path, role=None) -> Tuple[List[str], bool]:
     """Сверка выводимых разделов матрицы (`matrix_sync --check`) для отчёта
     selfcheck: (строки, есть ⚠). Матрица не по шаблону канона — одна строка
     «i … сверка пропущена»: расхождения структуры показывает сама утилита,
-    в отчёт selfcheck они не попадают (решение владельца канона 2026-10-17)."""
+    в отчёт selfcheck они не попадают (решение владельца канона 2026-10-17). Отсутствие раздела
+    «Источники миграции» сверке остальных не мешает (2026-12-16)."""
     try:
         import matrix_sync as ms  # noqa: E402 — утилита сама импортирует selfcheck
     except ImportError:  # импорт пакетом app.scripts.CI (тесты)
@@ -967,7 +970,7 @@ def _matrix_sync_report(docs: Path) -> Tuple[List[str], bool]:
     if ms.structure_issues(ms.parse_matrix(text)):
         return ["i матрица трассировки не по шаблону канона — сверка выводимых "
                 "разделов (matrix_sync) пропущена"], False
-    rep, warn = ms.check(docs, matrix)
+    rep, warn = ms.check(docs, matrix, role)
     if warn:
         head = ("⚠ выводимые разделы матрицы (matrix_sync) расходятся с документами "
                 "— пересборка: matrix_sync.py --write:")
@@ -983,7 +986,8 @@ def _kc_matrix_sync(ctx: "_KitCtx") -> Tuple[List[str], bool]:
     # отсутствие матрицы — брак проверки реестра ID выше
     if not (ctx.docs / "traceability-matrix.md").is_file():
         return [], True
-    rep, _ = _safe(_matrix_sync_report, ctx.docs)
+    role = getattr(ctx, "role", None)
+    rep, _ = _safe(_matrix_sync_report, ctx.docs, *([role] if role is not None else []))
     return rep, True
 
 

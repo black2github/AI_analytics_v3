@@ -156,6 +156,7 @@ from typing import Dict, List, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import link_debts as ld  # noqa: E402
+import matrix_sync as ms  # noqa: E402
 import selfcheck as sc  # noqa: E402
 import transfer_gate as tg  # noqa: E402
 try:  # форма созданной карточки (--check, п. 9): те же проверки, что гоняет selfcheck по комплекту
@@ -555,6 +556,20 @@ def collect_matrix(top: Path, base: Optional[str], matrix_rec: Optional[dict]) -
     return {"changed": True,
             "added": _classify_rows(added_rows),
             "removed": _classify_rows(removed_rows)}
+
+
+def fold_removed_sources(matrix: dict, base_text: Optional[str], now_text: str) -> None:
+    """Снятие раздела «Источники миграции» целиком (норма для репозитория документации) — счётом,
+    а не сотнями «снятых связей»: строки раздела уходят из перечня, остаётся итог."""
+    was = next((s for s in ms.parse_matrix((base_text or "").replace("\r\n", "\n"))
+                if s.key == "sources"), None)
+    if was is None or any(s.key == "sources" for s in ms.parse_matrix(now_text)):
+        return
+    matrix["sources_removed"] = {"title": was.title, "rows": len(was.rows),
+                                 "based": len(ms.based_rows(was))}
+    own = {tuple(r) for r in was.rows}
+    matrix["removed"]["links"] = [r for r in matrix["removed"]["links"]
+                                  if tuple(sc.table_cells(r)) not in own]
 
 
 def _cells_changed(added: List[str], removed: List[str]) -> Tuple[List[str], List[str]]:
@@ -1335,6 +1350,7 @@ def build(repo: Path, base_arg: Optional[str] = None,
     matrix_rec = next((f for f in files if f["kind"] == "matrix"), None)
     matrix = collect_matrix(top, base, {"path": matrix_rec["git_path"], "status": matrix_rec["status"],
                                         "old": matrix_rec["old"]} if matrix_rec else None)
+    fold_removed_sources(matrix, matrix_base, matrix_now)
     facts, inner, overflow = collect_facts(top, base, files, notes)
     ids = collect_ids(kit, files, matrix_now, matrix_base, inner, notes)
     affected = collect_affected(kit, files)
@@ -1404,6 +1420,10 @@ def render(data: dict) -> str:
               + "; ".join(f"`{cid}`: {', '.join(v)}" for cid, v in ids["inner"].items()) + "."]
     m = data["matrix"]
     L += ["", "## Матрица трассировки", ""]
+    gone = m.get("sources_removed")
+    if gone:
+        L += [f"Снят раздел «{gone['title']}»: строк {gone['rows']}, из них с заполненным «Основанием» "
+              f"{gone['based']}.", ""]
     if not m["changed"]:
         L.append("Матрица не изменена.")
     else:

@@ -28,6 +28,16 @@
 ⚠ «порядок разделов не по шаблону» и сверяет разделы, `--write` пересобирает
 таблицы на их местах и порядок разделов сохраняет как есть.
 
+Раздел «Источники миграции» обязателен только у комплекта рабочего репозитория, в карточках
+которого есть номера страниц Confluence (`confluence_page_ids`); чей комплект — решает место
+каталога (`kit_role`, тот же признак, что у гейта переноса). Нужен и отсутствует — `--check`
+печатает ⚠, остальные разделы сверяет, `--write` вставляет его после «Покрытие: API ↔ SRS». Не
+нужен и отсутствует — строка i с причиной. Раздел есть — сверяется и пересобирается в любом
+репозитории. `--drop-sources` убирает раздел целиком, прочие байты файла не меняются: в
+репозитории документации и у комплекта без номеров страниц; отчёт называет снятые строки с
+заполненным «Основанием» и текст вне таблицы. В рабочем репозитории с номерами страниц и при
+ссылках комплекта на якорь раздела — отказ (решение владельца 2026-12-16).
+
 Запись следует форме таблицы (12.12.2026): «не изменён» решается по ячейкам — пробелы
 выравнивания и ширина разделителя фактом не являются; таблица с теми же ячейками не трогается.
 Изменённая выровненная таблица (позиции «|» совпадают во всех строках, как проверяет скрипт
@@ -91,6 +101,7 @@
 Запуск: python matrix_sync.py --docs <корень комплекта>
         python matrix_sync.py --docs <корень> --rows FUN-CL-01,ENT-003
         python matrix_sync.py --docs <корень> --sections
+        python matrix_sync.py --docs <корень> --drop-sources
 """
 import argparse
 import os
@@ -108,11 +119,13 @@ try:
         aligned_block, code_line_flags, is_aligned_block, is_migration_service_file,
         is_signed_fields_card, table_cells)
     from kitcheck.checks.method_function_contour import find_pairs  # noqa: E402
+    from kitcheck.checks.source_profile import KitRole, kit_role  # noqa: E402
 except ImportError:  # импорт пакетом app.scripts.CI (тесты)
     from .kitcheck.md import (  # type: ignore  # noqa: E402
         aligned_block, code_line_flags, is_aligned_block, is_migration_service_file,
         is_signed_fields_card, table_cells)
     from .kitcheck.checks.method_function_contour import find_pairs  # type: ignore  # noqa: E402
+    from .kitcheck.checks.source_profile import KitRole, kit_role  # type: ignore  # noqa: E402
 
 MATRIX = "traceability-matrix.md"
 
@@ -374,12 +387,22 @@ def missing_template_columns(sec: Section) -> List[str]:
 
 # класс отклонения структуры (решение владельца 2026-11-19, гейт переноса): «порядок» — только
 # порядок шести разделов при верном составе — сверка и --write работают, порядок сохраняется;
-# «блок» — всё остальное: --write отказывает, гейт переноса — ✗
-ORDER, BLOCK = "порядок", "блок"
+# «блок» — всё остальное: --write отказывает, гейт переноса — ✗; «добавит» — нет нужного раздела
+# «Источники миграции» (2026-12-16): --write вставит его, гейт переноса — ✗
+ORDER, BLOCK, ADD = "порядок", "блок", "добавит"
 
 
-def structure_findings(sections: List[Section]) -> List[Tuple[str, str]]:
-    """Отклонения от шаблона с классом: (ORDER | BLOCK, текст)."""
+def sources_needed(kit: "Kit", role: KitRole) -> Tuple[bool, str]:
+    """(нужен ли раздел «Источники миграции», причина, по которой не нужен). Решают номера страниц в
+    карточках, а не каталог sources/: у сервиса, созданного с нуля, в нём лежат постановки."""
+    if not kit.pages:
+        return False, "номеров страниц в карточках нет"
+    return not role.docs_repo, f"репозиторий документации ({role.why})" if role.docs_repo else ""
+
+
+def structure_findings(sections: List[Section], sources: bool = True) -> List[Tuple[str, str]]:
+    """Отклонения от шаблона с классом: (ORDER | BLOCK | ADD, текст). sources — нужен ли раздел
+    «Источники миграции» (sources_needed)."""
     issues: List[Tuple[str, str]] = []
     keys = [s.key for s in sections]
     for s in sections:
@@ -387,7 +410,10 @@ def structure_findings(sections: List[Section]) -> List[Tuple[str, str]]:
             issues.append((BLOCK, f"раздел вне шаблона: «{s.title}»"))
     for k, title, _ in TEMPLATE:
         if k not in keys:
-            issues.append((BLOCK, f"нет раздела «{title}»"))
+            if k != "sources":
+                issues.append((BLOCK, f"нет раздела «{title}»"))
+            elif sources:
+                issues.append((ADD, f"нет раздела «{title}»"))
         elif keys.count(k) > 1:
             issues.append((BLOCK, f"раздел «{title}» встречается {keys.count(k)} раза"))
     order = [k for k in keys if k in SECTION_TITLE]
@@ -418,12 +444,14 @@ def structure_findings(sections: List[Section]) -> List[Tuple[str, str]]:
 
 
 def structure_issues(sections: List[Section]) -> List[str]:
-    """Отклонения от шаблона: состав, порядок, имена, колонки (тексты structure_findings)."""
-    return [t for _c, t in structure_findings(sections)]
+    """Отклонения от шаблона: состав, порядок, имена, колонки (тексты structure_findings) — без
+    отсутствия раздела «Источники миграции»: сверке остальных разделов оно не мешает."""
+    return [t for c, t in structure_findings(sections) if c != ADD]
 
 
 def blocking_structure(sections: List[Section]) -> List[str]:
-    """Отклонения, при которых --write отказывает: всё, кроме порядка разделов."""
+    """Отклонения, при которых --write отказывает: всё, кроме порядка разделов и отсутствия
+    раздела «Источники миграции»."""
     return [t for c, t in structure_findings(sections) if c == BLOCK]
 
 
@@ -862,8 +890,10 @@ def check_sources(sec: Section, kit: Kit) -> List[str]:
     return lines
 
 
-def check(docs: Path, matrix: Optional[Path] = None) -> Tuple[List[str], bool]:
-    """(отчёт, есть ⚠)."""
+def check(docs: Path, matrix: Optional[Path] = None,
+          role: Optional[KitRole] = None) -> Tuple[List[str], bool]:
+    """(отчёт, есть ⚠). role — чей комплект: гейт передаёт явно, он сверяет временную копию; None —
+    по месту каталога."""
     matrix = matrix or docs / MATRIX
     if not matrix.is_file():
         return [f"i матрицы нет: {matrix.name}"], False
@@ -883,6 +913,12 @@ def check(docs: Path, matrix: Optional[Path] = None) -> Tuple[List[str], bool]:
     by_key: Dict[str, Section] = {}
     for s in sections:
         by_key.setdefault(s.key, s)
+    if "sources" not in by_key:
+        need, why = sources_needed(kit, role or kit_role(docs))
+        after = " после исправления структуры" if blocking_structure(sections) else ""
+        report.append(f"⚠ нет раздела «{SECTION_TITLE['sources']}» — --write добавит{after} (страниц "
+                      f"в карточках {len(kit.pages)})" if need else
+                      f"i раздела «{SECTION_TITLE['sources']}» нет, он не нужен: {why}")
     for s in sections:
         miss = missing_template_columns(s)
         if miss:
@@ -1057,8 +1093,9 @@ def build_coverage(sec: Section, lines: List[str], kit: Kit, key: str) -> List[s
     return _table(SECTION_COLS[key], out)
 
 
-def build_sources(sec: Section, lines: List[str], kit: Kit) -> List[str]:
-    t0, t1 = sec.tables[0]
+def build_sources(sec: Optional[Section], lines: List[str], kit: Kit) -> List[str]:
+    """Таблица раздела по шапкам карточек; sec — нынешний раздел, None — раздела нет."""
+    t0, t1 = sec.tables[0] if sec is not None else (0, 0)
     old: Dict[str, List[str]] = {}
     for ln in lines[t0 + 2:t1]:
         cells = _split_row(ln)
@@ -1080,7 +1117,20 @@ def build_sources(sec: Section, lines: List[str], kit: Kit) -> List[str]:
     return _table(SECTION_COLS["sources"], [rows[k] for k in sorted(rows, key=int)])
 
 
-def write(docs: Path, matrix: Optional[Path] = None) -> Tuple[List[str], int]:
+def _atomic_write(matrix: Path, data: bytes) -> None:
+    fd, tmp = tempfile.mkstemp(prefix=".matrix-", suffix=".tmp", dir=str(matrix.parent))
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.replace(tmp, matrix)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
+def write(docs: Path, matrix: Optional[Path] = None,
+          role: Optional[KitRole] = None) -> Tuple[List[str], int]:
     """(отчёт, код): 0 — записано или без изменений, 2 — отказ (файл не тронут)."""
     matrix = matrix or docs / MATRIX
     if not matrix.is_file():
@@ -1109,6 +1159,8 @@ def write(docs: Path, matrix: Optional[Path] = None) -> Tuple[List[str], int]:
                               f"×{len(only)}: "
                               + "; ".join(only[:6]) + (" …" if len(only) > 6 else ""))
         for key, cols in (("fun", FUN_COLS), ("proc", PROC_COLS), ("sources", None)):
+            if key not in by_key:
+                continue
             sec = by_key[key]
             texts = coverage_text_cells(sec, cols) if cols else sources_text_cells(sec)
             if texts:
@@ -1116,7 +1168,7 @@ def write(docs: Path, matrix: Optional[Path] = None) -> Tuple[List[str], int]:
                               + "; ".join(texts[:6]) + (" …" if len(texts) > 6 else "")
                               + " — перенесите в ручной раздел («Долги по ссылкам», "
                                 "приложение) или снимите")
-        only_src = sources_only_matrix(by_key["sources"], kit)
+        only_src = sources_only_matrix(by_key["sources"], kit) if "sources" in by_key else []
         if only_src:
             refuse.append(f"«{by_key['sources'].title}»: ID ячеек, которые пересборка потеряет, "
                           f"×{len(only_src)}: "
@@ -1133,8 +1185,10 @@ def write(docs: Path, matrix: Optional[Path] = None) -> Tuple[List[str], int]:
         "registry": build_registry(by_key["registry"], lines, kit),
         "fun": build_coverage(by_key["fun"], lines, kit, "fun"),
         "proc": build_coverage(by_key["proc"], lines, kit, "proc"),
-        "sources": build_sources(by_key["sources"], lines, kit),
     }
+    if "sources" in by_key:
+        new_tables["sources"] = build_sources(by_key["sources"], lines, kit)
+    added_section = "sources" not in by_key and sources_needed(kit, role or kit_role(docs))[0]
     # запись следует форме таблицы (12.12.2026): «не изменён» — по ячейкам, таблица с теми же
     # ячейками не трогается, выровненная она или компактная; изменённая выровненная таблица
     # (позиции «|» во всех строках совпадают — проверка скрипта платформы align_tables.py)
@@ -1158,22 +1212,123 @@ def write(docs: Path, matrix: Optional[Path] = None) -> Tuple[List[str], int]:
             lines[t0:t1] = aligned_block(new_tables[key])
         else:
             lines[t0:t1] = _keep_old_lines(old_block, new_tables[key])
+    if added_section:
+        # место шаблона — сразу после «Покрытие: API ↔ SRS»; разбор заново: таблицы выше пересобраны
+        api = next(s for s in parse_matrix("\n".join(lines)) if s.key == "api")
+        at = api.end
+        while not lines[at - 1].strip():
+            at -= 1
+        table = build_sources(None, lines, kit)
+        lines[at:at] = (["", f"## {SECTION_TITLE['sources']}", ""] + aligned_block(table)
+                        + ([""] if at < len(lines) and lines[at].strip() else []))
+        summary.append(f"   раздел «{SECTION_TITLE['sources']}» добавлен, строк {len(table) - 2}; "
+                       "чего нет в шапках карточек («Основания», группы контролей в ячейках, строки "
+                       "страниц без артефакта), если раздел был, — в истории git")
     out = "\n".join(lines)
     if out == text:
         return ["✓ выводимые разделы совпадают с документами — файл не перезаписан"], 0
     data = (b"\xef\xbb\xbf" if bom else b"") + (out.replace("\n", "\r\n") if crlf else out
                                                   ).encode("utf-8")
-    fd, tmp = tempfile.mkstemp(prefix=".matrix-", suffix=".tmp", dir=str(matrix.parent))
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
-        os.replace(tmp, matrix)
-    except BaseException:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-        raise
+    _atomic_write(matrix, data)
     return ["✓ выводимые разделы пересобраны (ручные разделы и строки не тронуты):"] \
         + summary[::-1], 0
+
+
+# ---------------------------------------------------------------- снятие раздела (--drop-sources)
+
+def section_links(docs: Path, matrix: Path, sec: Section, text: str) -> List[str]:
+    """Ссылки комплекта на якоря раздела матрицы — «файл:строка»: после снятия они битые."""
+    body = text.split("\n")[sec.start:sec.end]
+    slugs = {scx.gitlab_slug(ln.lstrip("#").strip()) for ln, code in zip(body, code_line_flags(body))
+             if ln.startswith("#") and not code}
+    target = matrix.resolve()
+    out: List[str] = []
+    for p in sorted(scx._kit_md(docs)):
+        try:
+            lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        for n, (ln, in_code) in enumerate(zip(lines, code_line_flags(lines)), 1):
+            if in_code or "#" not in ln:
+                continue
+            for m in scx._MD_LINK_RE.finditer(ln):
+                path, _, anchor = unquote(m.group(2).strip().strip("<>")).partition("#")
+                if anchor not in slugs or "://" in path:
+                    continue
+                try:
+                    hit = (p.parent / path).resolve() if path else p.resolve()
+                except OSError:
+                    continue
+                # ссылка самого раздела уйдёт вместе с ним
+                if hit == target and not (p.resolve() == target and sec.start < n <= sec.end):
+                    out.append(f"{p.relative_to(docs).as_posix()}:{n}")
+    return out
+
+
+def based_rows(sec: Section) -> List[List[str]]:
+    """Строки раздела с заполненным «Основанием» — ручные данные, из карточек их не вывести."""
+    col = sec.col(r"основани", len(sec.header) - 1)
+    return [r for r in sec.rows if len(r) > col > 0 and r[col].strip() not in ("", "—", "-")]
+
+
+def cut_sources(raw: bytes) -> Tuple[bytes, List[str]]:
+    """(матрица без раздела «Источники миграции», строки отчёта о снятом); раздела нет — байты
+    те же и пустой отчёт. Прочие байты файла не меняются."""
+    text = raw.decode("utf-8")
+    lines = text.split("\n")
+    plain = text.lstrip("\ufeff").replace("\r\n", "\n")
+    sec = next((s for s in parse_matrix(plain) if s.key == "sources"), None)
+    if sec is None:
+        return raw, []
+    based = based_rows(sec)
+    in_table = {j for a, b in sec.tables for j in range(a, b)}
+    free = [ln.strip() for j, ln in enumerate(plain.split("\n")[sec.start + 1:sec.end], sec.start + 1)
+            if j not in in_table and ln.strip()]
+    start, end = sec.start, sec.end
+    if end == len(lines):
+        # раздел последний: пустые строки перед ним — его отбивка, файл кончается одним переводом
+        while start > 0 and not lines[start - 1].strip():
+            start -= 1
+        lines[start:end] = [""] if lines[-1] == "" else []
+    else:
+        del lines[start:end]
+    report = [f"раздел «{sec.title}» снят, строк {len(sec.rows)}, из них с заполненным "
+              f"«Основанием» {len(based)}"]
+    report += ["   " + " | ".join(r) for r in based]
+    if free:
+        report += ["   текст раздела вне таблицы:"] + [f"      {t}" for t in free]
+    return "\n".join(lines).encode("utf-8"), report
+
+
+def drop_sources(docs: Path, matrix: Optional[Path] = None,
+                 role: Optional[KitRole] = None) -> Tuple[List[str], int]:
+    """--drop-sources: (отчёт, код): 0 — снято или снимать нечего, 2 — отказ (файл не тронут)."""
+    matrix = matrix or docs / MATRIX
+    if not matrix.is_file():
+        return [f"✗ матрицы нет: {matrix}"], 2
+    raw = matrix.read_bytes()
+    text = raw.decode("utf-8").lstrip("\ufeff").replace("\r\n", "\n")
+    found = [s for s in parse_matrix(text) if s.key == "sources"]
+    title = SECTION_TITLE["sources"]
+    if not found:
+        return [f"✓ раздела «{title}» нет — снимать нечего"], 0
+    role = role or kit_role(docs)
+    refuse: List[str] = []
+    kit = Kit(docs, matrix)
+    if sources_needed(kit, role)[0]:
+        refuse.append(f"рабочий репозиторий ({role.why}), страниц в карточках {len(kit.pages)} — раздел "
+                      "обязателен; в целевой репозиторий матрица уходит без него сама "
+                      "(transfer_gate.py --out)")
+    if len(found) > 1:
+        refuse.append(f"раздел «{title}» встречается {len(found)} раза — лишний снимается вручную")
+    links = [x for s in found for x in section_links(docs, matrix, s, text)]
+    if links:
+        refuse.append(f"ссылки на раздел ×{len(links)}: {'; '.join(links)} — сначала исправьте их")
+    if refuse:
+        return ["✗ --drop-sources отказывает, файл не тронут:"] + [f"   {x}" for x in refuse], 2
+    data, report = cut_sources(raw)
+    _atomic_write(matrix, data)
+    return ["✓ " + report[0] + ":" * bool(report[1:])] + report[1:], 0
 
 
 # ---------------------------------------------------------------- срез матрицы (--rows, --sections)
@@ -1271,6 +1426,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     mode.add_argument("--check", action="store_true", help="сверка (режим по умолчанию)")
     mode.add_argument("--write", action="store_true",
                       help="пересобрать выводимые разделы (ручные не трогаются)")
+    mode.add_argument("--drop-sources", action="store_true",
+                      help="убрать раздел «Источники миграции»: репозиторий документации или "
+                           "комплект без номеров страниц; прочие байты файла не меняются")
     mode.add_argument("--rows", metavar="ID[,ID…]", default=None,
                       help="напечатать только строки с этими ID (ID целиком) по разделам, "
                            "с шапкой таблицы; файл не меняется")
@@ -1286,8 +1444,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.sections:
         print("\n".join(matrix_sections(args.docs, args.matrix)))
         return 0
-    if args.write:
-        report, code = write(args.docs, args.matrix)
+    if args.write or args.drop_sources:
+        report, code = (write if args.write else drop_sources)(args.docs, args.matrix)
         print("\n".join(report))
         return code
     report, warn = check(args.docs, args.matrix)

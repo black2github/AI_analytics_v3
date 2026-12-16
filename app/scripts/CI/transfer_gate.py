@@ -75,7 +75,9 @@
 #          разделов при верном составе ⚠, прочие отклонения ✗ (TECH-018); «Реестр ID» с
 #          документами — расхождение ✗, «ID только упоминается» ⚠ (TECH-025); покрытия
 #          функций и процессов — любое расхождение, в том числе недостающая колонка
-#          шаблона, ✗ с командой пересборки; «Источники миграции» ⚠ (TECH-018); раздел
+#          шаблона, ✗ с командой пересборки; «Источники миграции» ⚠ (TECH-018) — раздел
+#          обязателен только в рабочем репозитории с номерами страниц в карточках, при
+#          --out снимается, снятое — в отчёте, ссылка на него — ✗ (2026-12-16); раздел
 #          API пуст при карточках собственных методов (internal-contract в контуре
 #          Экосистемы; карточки части вне контура и README-реестры не считаются) без
 #          причины в шапке раздела — ✗; карточка метода не названа в разделе — ✗
@@ -277,7 +279,7 @@ from kitcheck.checks._common import domain_context  # noqa: E402
 from kitcheck.fs import find_kit_file  # noqa: E402
 from kitcheck.checks.source_profile import (  # noqa: E402
     _profile_path, confluence_export, declared_kits, kit_by_declaration, kit_of_root, kit_role,
-    kit_rows)
+    kit_rows, KitRole)
 from kitcheck.checks.review_guards import (  # noqa: E402
     OQ_STATUS_RE, check_oq_close_form, oq_entries, oq_status_class)
 
@@ -1158,14 +1160,16 @@ def _sync_parts(lines: List[str], limit: int = 3) -> List[str]:
     return out
 
 
-def check_matrix_sync(gate: Gate, staged: Path, docs: Path) -> None:
+def check_matrix_sync(gate: Gate, staged: Path, docs: Path, role: KitRole,
+                      out: Optional[Path] = None) -> None:
     matrix = staged / ms.MATRIX
     cmd = f"matrix_sync.py --docs {docs.as_posix()} --write"
     try:
         text = matrix.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
         sections = ms.parse_matrix(text)
         kit = ms.Kit(staged, matrix)
-        found = ms.structure_findings(sections)
+        need, why_not = ms.sources_needed(kit, role)
+        found = ms.structure_findings(sections, need)
     except Exception as e:  # noqa: BLE001
         gate.add("✗", "TECH-018", f"сверка матрицы упала: {e!r} — связи не проверены",
                  check="матрица: структура", fresh=_FRESH_NOT_RUN)
@@ -1178,6 +1182,10 @@ def check_matrix_sync(gate: Gate, staged: Path, docs: Path) -> None:
                    "разделов шаблона; пересборка matrix_sync.py --write до исправления структуры "
                    "не работает", check="матрица: структура",
                  items=("структура", [t for _c, t in found]))
+    elif any(c == ms.ADD for c, _t in found):
+        gate.add("✗", "TECH-018", "; ".join(t for _c, t in found) + f" — страниц в карточках "
+                 f"{len(kit.pages)}, в рабочем репозитории раздел обязателен; --write добавит: {cmd}",
+                 check="матрица: структура", items=("структура", [t for _c, t in found]))
     elif found:
         gate.add("⚠", "TECH-018", f"{found[0][1]} — сверка разделов выполнена, --write порядок "
                  "сохраняет; перестановка — вручную", check="матрица: структура")
@@ -1242,6 +1250,17 @@ def check_matrix_sync(gate: Gate, staged: Path, docs: Path) -> None:
             gate.add("✓", "TECH-018", f"«{sec.title}» совпадает с документами",
                      check="матрица: покрытия")
     src_sec = by_key.get("sources")
+    if src_sec is None and not need:
+        gate.add("i", "TECH-018", f"раздела «{ms.SECTION_TITLE['sources']}» нет, он не нужен: {why_not}",
+                 check="матрица: источники миграции")
+    if src_sec is not None and not role.docs_repo:
+        # перенос снимает раздел: ссылка на него в целевом стала бы битой
+        links = ms.section_links(staged, matrix, src_sec, text)
+        if links:
+            gate.add("✗" if out is not None else "⚠", "TECH-018", f"ссылки на раздел «{src_sec.title}» "
+                     f"×{len(links)}: {', '.join(links[:6])}{'…' if len(links) > 6 else ''} — при переносе "
+                     "(--out) раздел снимается, ссылки станут битыми: исправить до переноса",
+                     check="матрица: ссылки на источники миграции")
     if src_sec is not None:
         try:
             lines = ms.check_sources(src_sec, kit)
@@ -1265,7 +1284,9 @@ def check_transfer_conditions(gate: Gate, src_root: Path, docs: Path,
                               sources: Optional[Path] = None,
                               questions: Optional[Path] = None,
                               kit: Optional[str] = None,
-                              only_explicit: bool = False) -> Optional[Path]:
+                              only_explicit: bool = False,
+                              role: Optional[KitRole] = None,
+                              out: Optional[Path] = None) -> Optional[Path]:
     """Условия переноса; возвращает действовавший журнал вопросов (None — не найден)."""
     matrix = staged / "traceability-matrix.md"
     mtext = matrix.read_text(encoding="utf-8", errors="replace") if matrix.is_file() else ""
@@ -1374,7 +1395,7 @@ def check_transfer_conditions(gate: Gate, src_root: Path, docs: Path,
             gate.add("✗", "TECH-008", ln[2:] if ln.startswith(("✗ ", "⚠ ")) else ln,
                      check="форма закрытия вопросов")
     if matrix.is_file():
-        check_matrix_sync(gate, staged, docs)
+        check_matrix_sync(gate, staged, docs, role or KitRole(docs_repo, ""), out)
         cov = api_coverage(staged)
         if cov and cov["section"]:
             # П4–П5 (постановка 2026-11-19): пустой раздел при карточках собственных методов без
@@ -1731,17 +1752,19 @@ def find_sources(src_root: Path) -> Optional[Path]:
 def run_selfcheck(gate: Gate, staged: Path, sources: Optional[Path],
                   strict: bool, inventory: Optional[Path] = None,
                   raw: Optional[Path] = None, bundle: Optional[Path] = None,
-                  kit: str = "", catalog: Optional[Path] = None) -> None:
+                  kit: str = "", catalog: Optional[Path] = None,
+                  role: Optional[KitRole] = None) -> None:
     """selfcheck на собранной копии комплекта. inventory — опись выгрузки источника
     (inventory.md рядом с docs/ или в корне репозитория документации, либо явный --inventory):
     в копию она не переносится, а доводы прибора по описи (копия страницы метода, страница вне
     подсервиса) без неё не срабатывают — гейт расходился бы с прямым прогоном того же дерева.
     raw, bundle — ключи selfcheck --raw / --bundle как есть. kit — комплект прогона в исходном
     репозитории с несколькими комплектами (строка «комплект <путь>» профиля; "" — основной):
-    копия лежит во временном каталоге, по её месту комплект не определить — передаётся явно."""
+    копия лежит во временном каталоге, по её месту комплект не определить — передаётся явно; по
+    той же причине — role, чей это комплект."""
     try:
         report, ok = sc.run(staged, sources, strict=strict, inventory=inventory,
-                            raw=raw, bundle=bundle, kit=kit, catalog=catalog)
+                            raw=raw, bundle=bundle, kit=kit, catalog=catalog, role=role)
     except Exception as e:  # noqa: BLE001
         gate.add("✗", "ПРИБОР", f"selfcheck упал: {e!r} — комплект не проверен",
                  fresh=_FRESH_NOT_RUN)
@@ -2418,6 +2441,8 @@ def run_gate(src_root: Path, docs_name: str = "docs", out: Optional[Path] = None
         staged = Path(tmp)
     try:
         copied, skipped = stage_kit(docs, staged)
+        # сборка лежит во временном каталоге: чей это комплект — по исходному месту
+        role = KitRole(docs_repo, layout_reason(docs, docs_name, docs_repo))
         nfr_staged: Optional[Path] = None   # каталог НФТ рядом с docs/, перенесённый в сборку
         if docs_repo:
             gate.add("i", "РЕЖИМ", f"репозиторий документации ({layout_reason(docs, docs_name, True)}): "
@@ -2483,10 +2508,11 @@ def run_gate(src_root: Path, docs_name: str = "docs", out: Optional[Path] = None
         kit_files = kit_inventory(gate, docs, inventory, search=_pinned is None)
         if not after_step:
             run_selfcheck(gate, staged, sources, strict, kit_files[0], raw, bundle, kit,
-                          catalog)
+                          catalog, role)
         oq_used = check_transfer_conditions(gate, src_root, docs, staged, docs_repo,
                                             sources, questions, kit,
-                                            only_explicit=_pinned is not None)
+                                            only_explicit=_pinned is not None,
+                                            role=role, out=out)
         # каталог сервисов: явный --catalog сильнее каталога канона рядом с прибором
         brd_info = check_brd(gate, staged, catalog or sc.canon_catalog_path(), brd_deferred)
         if after_step:
@@ -2557,6 +2583,15 @@ def run_gate(src_root: Path, docs_name: str = "docs", out: Optional[Path] = None
             lines.append(_LEGEND)
         if out is not None:
             if ready:
+                # в репозитории документации раздел «Источники миграции» не нужен: снимается со сборки
+                # после проверок, рабочее дерево не меняется; снятое — в отчёте
+                mx = staged / ms.MATRIX
+                cut, cut_rep = ms.cut_sources(mx.read_bytes()) if mx.is_file() else (b"", [])
+                if cut_rep:
+                    mx.write_bytes(cut)
+                    lines.append(f"i матрица без раздела: {cut_rep[0]}; его дом — рабочий репозиторий"
+                                 + (":" if cut_rep[1:] else ""))
+                    lines.extend(cut_rep[1:])
                 n, err = copy_out(staged, out)
                 lines.append(f"✗ --out: {err}" if err else
                              f"✓ перенесено в {out}: {n} файлов; коммит и MR — человек")
