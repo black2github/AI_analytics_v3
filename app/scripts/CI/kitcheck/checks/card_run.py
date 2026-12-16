@@ -40,7 +40,8 @@ from .card_deviation import (
     Corrections, apply_notes_to_pages, blank_corrections, blank_notes, find_corrections
 )
 from .card_model import (
-    ModelText, Targets, attr_keys, blocks_not_inside, check_attribute_rows, lost_passport_blocks
+    ModelText, Targets, attr_keys, blocks_not_inside, check_attribute_rows, lost_passport_blocks,
+    same_names_of_pages
 )
 
 # предфильтр заметки об отклонении: без этих слов в карточках группы разбор не вызывается
@@ -519,6 +520,10 @@ def _model_of(fx: "_SourceCtx") -> Optional[_Model]:
                   _page_card_ids(Path(fx.docs_root)) if fx.docs_root is not None else {})
 
 
+# строка потери в отчёте check_cell_coverage: название строки таблицы источника (до 40 знаков)
+_COVER_LOST_ROW_RE = re.compile(r"\s+строка «(.+)», колонка «[^»]*»: не покрыт фрагмент ")
+
+
 def _rc_source_cell_completeness(fx: "_SourceCtx") -> Tuple[List[str], bool]:
     files, card_text, combined, main_file, src_text = fx.files, fx.card_text, fx.combined, fx.main_file, fx.src_text
     docs_root = fx.docs_root
@@ -552,12 +557,19 @@ def _rc_source_cell_completeness(fx: "_SourceCtx") -> Tuple[List[str], bool]:
             # строки сверены у той карточки
             if owner is None and not set(mains.get(_page_id_of(p_text), [])) - set(files):
                 pages.append((p, p_text, f" ({_extra_page_tag(p, p_text)})"))
+        claims: list = []
+        # строки главной страницы, потерю в которых уже назвала полнота ячеек
+        lost_names = frozenset(
+            m.group(1) for ln in cov_rep for m in [_COVER_LOST_ROW_RE.match(ln)] if m)
         for page, page_text, tag in pages:
             row_rep, row_ok = check_attribute_rows(page_text, model.cards, model.targets(page),
                                                    model.catalogue, corrected=model.corrected,
-                                                   page_cards=model.page_cards.get(_page_id_of(page_text)))
+                                                   page_cards=model.page_cards.get(_page_id_of(page_text)),
+                                                   claims=claims,
+                                                   lost_names=frozenset() if tag else lost_names)
             report.extend(ln if ln.startswith(" ") else ln + tag for ln in row_rep)
             ok = ok and row_ok
+        report.extend(same_names_of_pages(claims))
     return report, ok
 
 

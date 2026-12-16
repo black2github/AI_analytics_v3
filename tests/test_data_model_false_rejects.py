@@ -796,3 +796,112 @@ def test_note_about_one_attribute_keeps_the_namesake_of_another_page(tmp_path):
     rep, ok = _kit(tmp_path, main, _note("строка «Цвет»") + "\n\n" + _body() + "\n## Доп 0\n\nТекст.\n",
                    pages=[PAGE, "700050"], extra_src=extra)
     assert not ok and "«Цвет»" in rep, rep
+
+
+# ───────────────────────── одноимённые атрибуты: строк источника больше, чем строк карточки
+
+TWINS = (("1", "Номер", "Строка", "Номер накладной", "Да / Нет"),
+         ("2", "Номер", "Строка", "Номер путевого листа", "Нет / Нет"))
+TWIN_CARD = ("| Номер | | Строка | Да | Нет | Номер накладной |\n", "| Номер | | Строка | Нет | Нет | Номер путевого листа |\n")
+LOST_TWIN = "одноимённые атрибуты источника без своей строки в карточке ×1 ✗ НИЖЕ ПОРОГА"
+
+
+@pytest.mark.parametrize("left", [0, 1])
+def test_lost_namesake_is_rejected_with_both_counts(left):
+    src = _html(HDR, *TWINS)
+    assert _rows(src, "".join(TWIN_CARD))[1]
+    rep, ok = _rows(src, TWIN_CARD[left])
+    assert not ok and LOST_TWIN in rep, rep
+    assert "«Номер»: строк в источнике 2, в карточке 1" in rep, rep
+    assert rep.count("✗") == 1, rep              # расхождение с «тёзкой» — при счёте, не вторым ✗
+
+
+def test_lost_namesake_of_separate_columns():
+    src = _apart(*(r[:4] + tuple(r[4].split(" / ")) for r in TWINS))
+    assert _rows(src, "".join(TWIN_CARD))[1]
+    assert LOST_TWIN in _rows(src, TWIN_CARD[0])[0]
+
+
+def test_lost_namesake_names_the_page(tmp_path):
+    """Описание потерянной строки есть в тексте карточки: полнота ячеек молчит, видит счёт."""
+    rep, ok = _kit(tmp_path, _html(HDR, *TWINS), ATTR_HEAD + TWIN_CARD[0] + "\nНомер путевого листа.\n")
+    assert not ok and "«Номер»: строк в источнике 2 (страница «[Склад] Накладная»), в карточке 1" in rep, rep
+
+
+def test_loss_named_by_cell_coverage_is_not_rejected_twice(tmp_path):
+    rep, ok = _kit(tmp_path, _html(HDR, *TWINS), ATTR_HEAD + TWIN_CARD[0])
+    assert not ok and "строка «номер», колонка" in rep, rep
+    assert LOST_TWIN not in rep and "i одноимённые атрибуты: строк в карточке меньше, потеря названа выше" in rep, rep
+    assert "расходятся с источником" not in rep, rep
+
+
+def test_group_named_as_its_attribute_is_not_counted():
+    """Группа «4. Согласие» и атрибут «4.1 Согласие», в карточке — раздел и одна строка."""
+    hdr = ("№ п/п", "№ п/п") + APART[1:]
+    src = _apart(("4", "Согласие", "Согласие", "Согласие", "", "Нет", ""), ("", "4.1", "Согласие", "Логический", "Дано", "Нет", "Нет"), header=hdr)
+    row = "| Согласие | | Логический | Нет | Нет | Дано |\n"
+    rep, ok = check_attribute_rows(src, [("ENT-001", _card("ENT-001", PAGE, "Т", f"### Согласие\n\n{ATTR_HEAD}{row}"))], Targets(), [])
+    rep = "\n".join(rep)
+    assert ok and "i заголовки групп реквизитов источника, не атрибуты ×1 (Согласие)" in rep, rep
+    # раздела с таким названием в карточке нет — обе строки атрибуты
+    assert not _rows(src, row)[1]
+
+
+def test_group_sign_does_not_hide_an_attribute_when_rows_are_enough():
+    src = _apart(("4", "Согласие", "Структура", "Даты", "Да", "Нет"), ("4.1", "Дата", "Дата", "Дата подписи", "Нет", "Нет"))
+    body = f"### Согласие\n\n{ATTR_HEAD}" + "| Согласие | | Структура | {} | Нет | Даты |\n| Дата | | Дата | Нет | Нет | Дата подписи |\n"
+    for value, good in (("Да", True), ("Нет", False)):
+        rep, ok = check_attribute_rows(src, [("ENT-001", _card("ENT-001", PAGE, "Т", body.format(value)))], Targets(), [])
+        assert ok is good and not any("заголовки групп" in ln for ln in rep), rep
+
+
+def test_attribute_table_repeated_in_the_card_is_not_a_loss():
+    rep, ok = _rows(_html(HDR, *TWINS[:1]), TWIN_CARD[0] + "\nТаблица источника:\n\n" + ATTR_HEAD + TWIN_CARD[0])
+    assert ok and "одноимённые" not in rep, rep
+
+
+def test_rows_repeated_in_the_source_are_a_warning():
+    rep, ok = _rows(_html(HDR, TWINS[0], ("2",) + TWINS[0][1:]), TWIN_CARD[0])
+    assert ok and "предупреждение: одноимённые атрибуты — строки источника не различаются" in rep, rep
+
+
+TWO_PAGES = "\n## Доп 0\n\nТекст.\n"
+
+
+def _two_pages(root, extra_row, body):
+    return _kit(root, _html(HDR, TWINS[0]), body + TWO_PAGES, pages=[PAGE, "700050"], extra_src={"700050": _html(HDR, extra_row)})
+
+
+def test_namesakes_of_two_pages_are_a_warning(tmp_path):
+    """Две страницы описывают один атрибут: ⚠, не ✗; строк столько же, сколько в источнике, — молчание."""
+    rep, ok = _two_pages(tmp_path / "a", TWINS[0], ATTR_HEAD + TWIN_CARD[0])
+    assert ok and "предупреждение: одноимённые атрибуты страниц карточки" in rep, rep
+    assert "«Номер» — в источнике 2 («[Склад] Накладная» — 1, «Доп 0» — 1), в карточке 1" in rep, rep
+    rep, ok = _two_pages(tmp_path / "b", TWINS[1], ATTR_HEAD + "".join(TWIN_CARD))
+    assert ok and "одноимённые" not in rep, rep
+
+
+def test_row_removed_by_note_leaves_the_count(tmp_path):
+    note = _note("строка «Номер» страницы «Доп 0»") + "\n\n"
+    rep, ok = _two_pages(tmp_path, TWINS[1], note + ATTR_HEAD + TWIN_CARD[0])
+    assert ok and "одноимённые" not in rep and DEVIATION_PREFIX in rep, rep
+
+
+@pytest.mark.parametrize("note, good", [(True, True), (False, False)])
+def test_renamed_namesake_is_counted_by_the_new_name(note, good):
+    card = _card("ENT-001", PAGE, "Т", (
+        "Исправлено как санкционированное отклонение, решение владельца 2026-12-16:\n\n"
+        "- ENT-001.«Номер листа»: в источнике «Номер».\n\n" if note else "")
+        + ATTR_HEAD + TWIN_CARD[0] + TWIN_CARD[1].replace("| Номер |", "| Номер листа |"))
+    items, _w = find_corrections([("a.md", card)], {"ENT-001"})
+    rep, ok = check_attribute_rows(_html(HDR, *TWINS), [("ENT-001", blank_corrections(card))], Targets(), [],
+                                   corrected=Corrections(items, attr_keys) if items else None)
+    assert ok is good, rep
+    assert any("название — Номер" in ln for ln in rep) is note, rep
+
+
+@pytest.mark.parametrize("value, good", [("Нет", True), ("Да", False)])
+def test_namesakes_in_other_order_are_compared_with_their_own_rows(value, good):
+    card = TWIN_CARD[1].replace("| Нет | Нет |", f"| {value} | Нет |") + TWIN_CARD[0]
+    rep, ok = _rows(_html(HDR, *TWINS), card)
+    assert ok is good and "одноимённые" not in rep, rep

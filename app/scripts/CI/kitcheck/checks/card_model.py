@@ -14,7 +14,8 @@
 - `check_attribute_rows` — строка атрибута карточки находится по названию: обязательность и
   уникальность равны частям составной ячейки источника, реквизит условия приписан той же сущности.
   Колонки источника — составная «Обязательность / Уникальность» или две раздельные; заголовок группы
-  реквизитов атрибутом не считается.
+  реквизитов атрибутом не считается. Одноимённых строк на странице больше, чем в карточке, — потеря.
+- `same_names_of_pages` — тот же счёт в сумме страниц карточки: предупреждение.
 - `blocks_not_inside` — то же для ячеек, которых сторож тяжёлых ячеек не нашёл в таблицах карточки:
   блок засчитывается и внутри более длинного элемента, целиком и по границе.
 - `lost_passport_blocks` — абзацы и пункты ячейки паспорта, которых нет среди элементов карточки.
@@ -24,6 +25,7 @@
 import html as _html
 import os
 import re
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, FrozenSet, List, NamedTuple, Optional, Set, Tuple
 from urllib.parse import unquote
@@ -42,8 +44,8 @@ from ..md import (
 )
 from .card_passport import _card_elements, _has_element, _point_key, _shown_block
 from .card_source import (
-    _COVER_EXAMPLE_RE, _COVER_SPLIT_RE, _cmp_text, _fold_homoglyphs, pair_tail, pair_value,
-    split_pair
+    _COVER_EXAMPLE_RE, _COVER_SPLIT_RE, _cmp_text, _fold_homoglyphs, _frontmatter_title,
+    pair_tail, pair_value, split_pair
 )
 
 # служебные знаки сравнения (частная область Юникода — в текстах не встречаются)
@@ -531,9 +533,92 @@ class RowsResult(NamedTuple):
     ok: bool
 
 
+@dataclass(eq=False)
+class Claim:
+    """Строка атрибута источника, для которой в карточке есть строки с её названием."""
+    title: str
+    page: str                      # название страницы источника
+    found: Tuple[int, ...]         # номера строк карточек с этим названием
+    group: bool = False            # похожа на группу: есть подпункты, название — заголовок карточки
+    renamed: Tuple[int, ...] = ()  # строки карточек с новым названием по заметке об исправлении
+    note: str = ""                 # строка отчёта об этом переименовании
+    named: bool = False            # потеря в строке с этим названием уже названа полнотой ячеек
+    cells: Dict[str, str] = field(default_factory=dict)   # колонка → ячейка источника, без номера
+    bad: List[str] = field(default_factory=list)
+    foreign: List[str] = field(default_factory=list)
+
+
+class Settled(NamedTuple):
+    claims: List[Claim]            # атрибуты источника: без групп, переименованные — при новом названии
+    crowded: List[List[Claim]]     # по названиям: строк источника больше, чем строк карточки
+    groups: List[Claim]
+    moved: List[str]               # строки отчёта о переименованных
+
+
+def _settle(claims: List[Claim]) -> Settled:
+    """Счёт одноимённых строк: источник против карточки. Признак группы и заметка о переименовании
+    действуют, только когда строк источника больше: иначе каждая строка сверена со своей."""
+    by: Dict[Tuple[int, ...], List[Claim]] = {}
+    for c in claims:
+        by.setdefault(c.found, []).append(c)
+    groups: List[Claim] = []
+    moved: List[str] = []
+    for found in list(by):
+        if len(by[found]) <= len(found):
+            continue
+        groups += [c for c in by[found] if c.group]
+        by[found] = [c for c in by[found] if not c.group]
+        for c in list(by[found]):
+            if (len(by[found]) > len(found) and c.renamed
+                    and len(by.get(c.renamed, ())) < len(c.renamed)):
+                by[found].remove(c)
+                by.setdefault(c.renamed, []).append(c)
+                c.found, c.renamed = c.renamed, ()
+                moved.append(c.note)
+    return Settled([c for own in by.values() for c in own],
+                   [own for found, own in by.items() if len(own) > len(found)], groups, moved)
+
+
+def _distinct(claims: List[Claim]) -> int:
+    """Сколько разных атрибутов среди одноимённых строк: строки, у которых ячейки общих колонок
+    равны, — один (таблица страницы повторена, в том числе с меньшим числом колонок)."""
+    kinds: List[Dict[str, str]] = []
+    for c in claims:
+        if not any(all(c.cells[h] == k[h] for h in c.cells.keys() & k.keys()) for k in kinds):
+            kinds.append(c.cells)
+    return len(kinds)
+
+
+def same_names_of_pages(pages: List[List[Claim]]) -> List[str]:
+    """Одноимённые атрибуты страниц одной карточки: в сумме строк источника больше, чем строк
+    карточки. Предупреждение, не ✗: две страницы вправе описывать один атрибут. Превышение внутри
+    одной страницы уже названо ✗ в check_attribute_rows."""
+    res = _settle([c for claims in pages for c in claims])
+    items: List[str] = []
+    for own in res.crowded:
+        ids = {id(c) for c in own}
+        per = [(p[0].page, n) for p in pages if p for n in [sum(id(c) in ids for c in p)] if n]
+        if max(n for _p, n in per) > len(own[0].found):
+            continue
+        items.append(f"«{own[0].title}» — в источнике {len(own)} ("
+                     + ", ".join(f"«{p}» — {n}" for p, n in per) + f"), в карточке {len(own[0].found)}")
+    out = list(res.moved)
+    if items:
+        out.append(f"предупреждение: одноимённые атрибуты страниц карточки — строк в источнике больше, "
+                   f"чем в карточке ×{len(items)}: {'; '.join(items[:12])}"
+                   + (f"; … и ещё {len(items) - 12}" if len(items) > 12 else "")
+                   + " — потеряна строка, либо страницы описывают один атрибут")
+    if res.groups:
+        out.append(f"i заголовки групп реквизитов источника, не атрибуты ×{len(res.groups)} "
+                   f"({'; '.join(c.title for c in res.groups)})")
+    return out
+
+
 def check_attribute_rows(source_text: str, cards: List[Tuple[str, str]], targets: Targets,
                          catalogue: List[Tuple[str, str]],
-                         corrected=None, page_cards: Optional[Set[str]] = None) -> RowsResult:
+                         corrected=None, page_cards: Optional[Set[str]] = None,
+                         claims: Optional[List[List[Claim]]] = None,
+                         lost_names: FrozenSet[str] = frozenset()) -> RowsResult:
     """Строки атрибутов источника против строк карточки, найденных по названию.
 
     cards — [(ID, текст)] карточек группы, catalogue — [(ID, текст)] каталога модели данных.
@@ -542,9 +627,20 @@ def check_attribute_rows(source_text: str, cards: List[Tuple[str, str]], targets
     в другую карточку каталога, — i с её ID: перенос виден по странице в шапке той карточки.
     Одноимённый атрибут другой сущности («Комментарий», «Идентификатор записи») потерю не закрывает.
     corrected — card_deviation.Corrections: расхождение в строке атрибута, названного заметкой об
-    исправлении, — предупреждение."""
+    исправлении, — предупреждение.
+    Одноимённых строк на странице больше, чем в карточках, — ✗ с обоими числами; расхождения со
+    строкой «тёзки» печатаются при нём, а не отдельными ✗. claims — куда сложить сверенные строки
+    страницы для счёта по всем страницам карточки (same_names_of_pages). lost_names — начала названий
+    строк, потерю в которых назвала полнота ячеек: второго ✗ о такой строке нет."""
     rows: List[AttrRow] = [r for _i, t in cards for r in card_attr_rows(t)]
     index = _RowIndex(rows)
+    order = {id(r): k for k, r in enumerate(rows)}
+    page_name = _frontmatter_title(source_text) or ""
+    own: List[Claim] = []
+
+    def numbers(found_rows: List[AttrRow]) -> Tuple[int, ...]:
+        return tuple(sorted(order[id(x)] for x in found_rows))
+
     groups: Set[str] = set().union(*(_group_names(t) for _i, t in cards)) if cards else set()
     group_texts = {t for _i, t in cards}
     others = [(i, _RowIndex(card_attr_rows(t))) for i, t in catalogue if t not in group_texts]
@@ -563,8 +659,6 @@ def check_attribute_rows(source_text: str, cards: List[Tuple[str, str]], targets
         return attr in names_of.get(card_id, set())
 
     used: Set[int] = set()
-    bad: List[str] = []
-    foreign: List[str] = []
     fixed: List[str] = []
     absent: List[str] = []
     moved: List[str] = []
@@ -601,16 +695,16 @@ def check_attribute_rows(source_text: str, cards: List[Tuple[str, str]], targets
                    for i in judged):
                 continue                  # вторая строка шапки: заголовок накрыл её rowspan
             shown = _shown_name(title)
+            number = _row_no(r)
+            group = bool(number) and any(
+                _row_no(x).startswith(number + ".") for x in src_rows[n + 1:]) and any(
+                _plain_chars(k) in groups for x in names for k in attr_keys(x))
             if pair_col is not None:
                 cell = r[pair_col] if pair_col < len(r) else ""
                 want = split_pair(hdr[pair_col], cell)
                 tail = pair_tail(cell)
             else:
-                number = _row_no(r)
-                if _is_group_row(hdr, r) or (
-                        key is None and number
-                        and any(_row_no(x).startswith(number + ".") for x in src_rows[n + 1:])
-                        and any(_plain_chars(k) in groups for x in names for k in attr_keys(x))):
+                if _is_group_row(hdr, r) or (key is None and group):
                     skipped.append(shown)
                     continue
                 parts = [r[i] if i is not None and i < len(r) else "" for i in apart]
@@ -631,9 +725,23 @@ def check_attribute_rows(source_text: str, cards: List[Tuple[str, str]], targets
                         "confluence_page_ids этой карточки" if same else ""))
                 continue
             # одноимённых строк несколько: первой — из таблицы карточки, ближайшей по составу;
-            # строка, уже отданная другой строке источника, — в последнюю очередь
-            row = min(found, key=lambda x: (id(x) in used, -_same_table(x.table, src_table)))
+            # строка, уже отданная другой строке источника, — в последнюю очередь; при равенстве — та,
+            # в которой больше ячеек источника (тип, описание): порядок «тёзок» в карточке свой
+            texts = [t for i, c in enumerate(r) if i < len(hdr) and i not in judged
+                     and i not in _name_columns(hdr) and not is_number_column(hdr[i])
+                     for t in [_plain_chars(c)] if t]
+            row = min(found, key=lambda x: (
+                id(x) in used, -_same_table(x.table, src_table),
+                -sum(t in _plain_chars(x.line) for t in texts) if len(found) > 1 else 0))
             used.add(id(row))
+            renamed = index.find([note.attr])[2] if note is not None else []
+            claim = Claim(shown, page_name, numbers(found), group,
+                          numbers(renamed) if numbers(renamed) != numbers(found) else (),
+                          note.warning(f"название — {shown}") if note is not None else "",
+                          any(_norm_cell(x)[:40] in lost_names for x in names),
+                          {_title_key(h): re.sub(r"\s+", "", _cmp_text(c)) for c, h in zip(r, hdr)
+                           if not is_number_column(h)})
+            own.append(claim)
             if want is None:
                 if cell.strip():
                     unread.append(f"{shown}: {cell.strip()[:40]!r}")
@@ -646,7 +754,7 @@ def check_attribute_rows(source_text: str, cards: List[Tuple[str, str]], targets
                     if note is not None:
                         fixed.append(note.warning(text))
                     else:
-                        bad.append(f"«{shown}»: {text}")
+                        claim.bad.append(f"«{shown}»: {text}")
                 for label, src_v, card_v in zip(("обязательность", "уникальность"), want, row.pair):
                     if src_v is None:
                         continue          # колонки в источнике нет или она пуста
@@ -671,13 +779,34 @@ def check_attribute_rows(source_text: str, cards: List[Tuple[str, str]], targets
                     if note is not None:
                         fixed.append(note.warning(f"{label} — {src_v}"))
                     else:
-                        bad.append(text)
+                        claim.bad.append(text)
             for text in _foreign_refs(r, row, targets, own_ids, own_names, has_attr, titles):
                 if note is not None:
                     fixed.append(note.warning(text))
                 else:
-                    foreign.append(f"строка «{shown}»: {text}")
-    report: List[str] = list(fixed)
+                    claim.foreign.append(f"строка «{shown}»: {text}")
+    res = _settle(own)
+    if claims is not None:
+        claims.append(res.claims)
+    skipped += [c.title for c in res.groups]
+    # строка источника без своей строки карточки сверена с «тёзкой»: расхождения — при счёте
+    tight = {id(c) for group_claims in res.crowded for c in group_claims} | {id(c) for c in res.groups}
+    bad = [t for c in own if id(c) not in tight for t in c.bad]
+    foreign = [t for c in own if id(c) not in tight for t in c.foreign]
+    crowded: List[str] = []
+    known: List[str] = []
+    repeated: List[str] = []
+    for same in res.crowded:
+        text = (f"«{same[0].title}»: строк в источнике {len(same)}"
+                + (f" (страница «{page_name}»)" if page_name else "")
+                + f", в карточке {len(same[0].found)}")
+        diffs = [t for c in same for t in c.bad + c.foreign]
+        if _distinct(same) <= len(same[0].found) and not diffs:
+            repeated.append(text)         # строки источника не различаются: различие не потеряно
+            continue
+        (known if any(c.named for c in same) else crowded).append(
+            text + (f"; с оставшейся строкой расходится — {'; '.join(diffs)}" if diffs else ""))
+    report: List[str] = list(fixed) + res.moved
     if bad:
         report.append(f"обязательность и уникальность атрибутов расходятся с источником ×{len(bad)} "
                       f"(сверено {checked}) ✗ НИЖЕ ПОРОГА")
@@ -695,6 +824,17 @@ def check_attribute_rows(source_text: str, cards: List[Tuple[str, str]], targets
         report.append(f"атрибуты источника без строки в карточках модели данных ×{len(absent)} "
                       "✗ НИЖЕ ПОРОГА")
         report += [f"      {t}" for t in absent[:12]]
+    if crowded:
+        report.append(f"одноимённые атрибуты источника без своей строки в карточке ×{len(crowded)} "
+                      "✗ НИЖЕ ПОРОГА")
+        report += [f"      {t}" for t in crowded[:12]]
+    if repeated:
+        report.append("предупреждение: одноимённые атрибуты — строки источника не различаются, в "
+                      f"карточке их меньше ×{len(repeated)}: {'; '.join(repeated)} — повтор таблицы "
+                      "либо потеряна строка")
+    if known:
+        report.append("i одноимённые атрибуты: строк в карточке меньше, потеря названа выше полнотой "
+                      f"ячеек ×{len(known)} ({'; '.join(known)})")
     if moved:
         report.append(f"i обязательность и уникальность не сверены: строка атрибута — в другой карточке "
                       f"модели данных ×{len(moved)} ({'; '.join(moved[:5])})")
@@ -709,7 +849,7 @@ def check_attribute_rows(source_text: str, cards: List[Tuple[str, str]], targets
     if unread:
         report.append(f"i обязательность и уникальность не разобраны в ячейке источника ×{len(unread)} "
                       f"({'; '.join(unread[:3])})")
-    return RowsResult(report, not bad and not foreign and not absent)
+    return RowsResult(report, not bad and not foreign and not absent and not crowded)
 
 
 def _plain_chars(text: str) -> str:
