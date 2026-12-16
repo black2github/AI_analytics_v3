@@ -110,7 +110,8 @@ def _flat_lines(text: str) -> str:
 def _heavy_in_call(probes: List[str], call_texts: List[Tuple[str, str]]) -> str:
     """Класс Б (постановка «Точек» 18.11, шаг 2.57 КК): все пробы тяжёлой ячейки стоят в одной
     карточке вызова — содержимое потребителя вынесено по правилу границы (шаблон
-    contract-call.md, раздел A). Имя карточки или ""."""
+    contract-call.md, раздел A). Имя карточки или "". Пробы не видят потери между ними, поэтому
+    засчитывает ячейку не эта функция, а сверка всех блоков (`_lost_blocks`, `_points_in_calls`)."""
     for name, text in call_texts:
         flat = _flat_lines(text)
         if all(p in flat for p in probes):
@@ -156,6 +157,9 @@ def _point_trim(t: str) -> str:
 def _point_key(text: str) -> Tuple[str, str]:
     """(тег сервиса, текст) элемента: без разметки ссылки, маркера списка, кавычек, знака в конце
     и ID карточки в начале («PROC-005. …»). Тега нет — ""."""
+    if text.count("\\[") == text.count("\\]"):
+        # парный экранированный тег внутри ссылки («[FUN-CL-08 \\[ТЕГ\\] …](…)») — те же скобки
+        text = text.replace("\\[", "[").replace("\\]", "]")
     t = _point_trim(_norm_cell(_POINT_MARK_RE.sub("", text)))
     t = _point_trim(_POINT_ID_RE.sub("", t))
     m = _POINT_TAG_RE.match(t)
@@ -181,6 +185,40 @@ def _card_elements(text: str) -> set:
     return out
 
 
+def _has_element(key: Tuple[str, str], elements: set) -> bool:
+    """Блок равен целому элементу: с тем же тегом сервиса или без тега."""
+    return key in elements or ("", key[1]) in elements
+
+
+def _shown_block(line: str) -> str:
+    """Блок для сообщения: текст как в источнике, без маркера, жирного и кавычек вокруг."""
+    t = _POINT_MARK_RE.sub("", line).replace("**", "").strip().rstrip(".;,")
+    whole = re.fullmatch(r"[\"«“„](.+)[\"»”“]", t)
+    if whole and not (whole.group(1).count('"') % 2
+                      or whole.group(1).count("«") != whole.group(1).count("»")):
+        return whole.group(1)
+    return t
+
+
+def _lost_blocks(md: str, call_texts: List[Tuple[str, str]]
+                 ) -> Tuple[str, List[Tuple[Tuple[str, str], str]], int]:
+    """Карточка вызова, в которой стоит больше всего блоков ячейки (абзацев и пунктов списков),
+    ненайденные в ней блоки [(ключ, текст)] и число найденных (2026-12-15). Блок найден, если
+    равен целому элементу карточки."""
+    blocks: Dict[Tuple[str, str], str] = {}
+    for ln in md.splitlines():
+        key = _point_key(ln)
+        if key[1]:
+            blocks.setdefault(key, _shown_block(ln))
+    best: Tuple[str, List[Tuple[Tuple[str, str], str]], int] = ("", list(blocks.items()), 0)
+    for name, text in call_texts:
+        elements = _card_elements(text)
+        lost = [(k, t) for k, t in blocks.items() if not _has_element(k, elements)]
+        if len(blocks) - len(lost) > best[2]:
+            best = (name, lost, len(blocks) - len(lost))
+    return best
+
+
 def _points_in_calls(cell: str, call_texts: List[Tuple[str, str]]
                      ) -> Optional[List[Tuple[bool, str, List[str]]]]:
     """Ячейка-перечень, точки которой разложены по карточкам вызова нескольких потребителей
@@ -197,14 +235,7 @@ def _points_in_calls(cell: str, call_texts: List[Tuple[str, str]]
     for ln in html_fragment_to_markdown(cell).splitlines():
         key = _point_key(ln)
         if key[1]:
-            # в сообщении — текст как в источнике; снимаются только кавычки вокруг всего пункта
-            shown = _POINT_MARK_RE.sub("", ln).replace("**", "").strip().rstrip(".;,")
-            whole = re.fullmatch(r"[\"«“„](.+)[\"»”“]", shown)
-            if whole and (whole.group(1).count('"') % 2
-                          or whole.group(1).count("«") != whole.group(1).count("»")):
-                whole = None
-            points.setdefault(key, (re.match(r"\s*- ", ln) is not None,
-                                    whole.group(1) if whole else shown))
+            points.setdefault(key, (re.match(r"\s*- ", ln) is not None, _shown_block(ln)))
     cards = [(name, _card_elements(text)) for name, text in call_texts]
     found: Dict[Tuple[str, str], List[str]] = {}
     for key in points:
@@ -510,13 +541,17 @@ def check_heavy_pair_structure(card_text: str,
     own_contour — основа маркера сервиса (например «КК») у страницы-копии метода: пункты
     списков с чужим маркером контура из эталона снимаются (i-строка с числом).
 
-    call_texts — карточки вызова потребителей базового контракта (--call; постановка 2026-11-18,
-    класс Б): ячейка, ни одна проба которой не найдена в контракте, а все пробы стоят в одной
-    карточке вызова, — i-строка с лейблом и именем карточки вместо ✗. Частичное вхождение —
-    как прежде. Список лейблов не ведётся: признак — содержимое.
-    Точки вызова нескольких потребителей (2026-12-15): все пробы в одной карточке не стоят, а
-    ячейка — перечень ссылок (`_points_in_calls`) — каждая точка ищется во всех карточках:
-    все найдены — i-строка с именами карточек, нет — ✗ с каждой ненайденной точкой.
+    call_texts — карточки вызова потребителей базового контракта (--call). Ячейка, ни одна проба
+    которой не найдена в контракте, сверяется с карточками всеми блоками — абзацами и пунктами
+    списков; блок найден, если равен целому элементу карточки. Список лейблов не ведётся:
+    признак — содержимое.
+    Все блоки в одной карточке — i-строка с лейблом и именем карточки (`_lost_blocks`).
+    Перечень ссылок (`_points_in_calls`) может быть разложен по карточкам нескольких
+    потребителей: каждая точка ищется во всех, все найдены — i-строка с именами карточек.
+    Ненайденный блок — ✗ с его текстом; у ячейки, которой в карточке меньше половины и пробы
+    которой не прошли, — прежняя общая строка. Блок обычной ячейки, стоящий целым элементом в
+    самом контракте, не потерян; точка и абзац перечня засчитываются только по карточке: дом точки
+    вызова — карточка потребителя. Без call_texts — как прежде.
 
     api_matrix_section и consumer_id подтверждают техническую адресацию
     собственных операций; action_text ограничивает сверку действий самой
@@ -626,24 +661,25 @@ def check_heavy_pair_structure(card_text: str,
         if start is None:
             # ни одна проба не найдена вне таблиц: либо контент в
             # |-строке (зона check_heavy_cells), либо ПОТЕРЯН
-            in_table = any(pr in tl for pr in probes
-                           for tl in (_norm_cell(ln)
-                                      for ln in lines
-                                      if ln.lstrip().startswith("|")))
+            rows = [_norm_cell(ln) for ln in lines if ln.lstrip().startswith("|")]
+            in_table = any(pr in tl for pr in probes for tl in rows)
+            points = _points_in_calls(cell, call_texts) if call_texts else None
+            if in_table and points is not None:
+                # в таблице контракта названа одна из точек (например, в «Потребителях»), а не
+                # стоит вся ячейка строкой паспорта — точки сверяются с карточками
+                in_table = any(all(_point_key(p[1])[1] in tl for p in points) for tl in rows)
             if not in_table:
-                moved_to = _heavy_in_call(probes, call_texts) if call_texts else ""
-                if moved_to:
-                    moved.append((labels[hi], moved_to))
-                    continue
-                points = _points_in_calls(cell, call_texts) if call_texts else None
                 if points is not None:
                     lost = [(f"точка вызова „{text}“ не найдена" if is_item else
                              f"абзац „{text}“ не найден")
                             + f" ни в одной из {len(call_texts)} переданных карточек вызова"
                             for is_item, text, names in points if not names]
+                    common = [n for n, _t in call_texts if all(n in p[2] for p in points)]
                     if lost:
                         lost_points.append(f"точки вызова ячейки «{labels[hi]}»: " + "; ".join(lost)
                                            + " ✗ НИЖЕ ПОРОГА")
+                    elif common:
+                        moved.append((labels[hi], common[0]))
                     else:
                         items = [(text, names) for is_item, text, names in points if is_item]
                         report_notes.append(
@@ -651,6 +687,24 @@ def check_heavy_pair_structure(card_text: str,
                             f"точек {len(items)} — "
                             + "; ".join(f"„{text}“ ({', '.join(names)})" for text, names in items))
                     continue
+                if call_texts:
+                    # содержимое владельца: блок, стоящий целым элементом в контракте, не потерян
+                    own_elements = _card_elements(card_text)
+                    in_card, missing_blocks, hits = _lost_blocks(md, call_texts)
+                    missing_blocks = [(k, t) for k, t in missing_blocks
+                                      if not _has_element(k, own_elements)]
+                    if hits and not missing_blocks:
+                        moved.append((labels[hi], in_card))
+                        continue
+                    # совпали только служебные строки («Иначе», «Шаг 1») — ячейка в карточку не
+                    # вынесена, сообщение прежнее
+                    if hits and (hits >= len(missing_blocks) or _heavy_in_call(probes, call_texts)):
+                        lost_points.append(
+                            f"содержимое тяжёлых пар расходится с карточкой вызова: ячейка «{labels[hi]}» "
+                            f"стоит в {in_card} не целиком, нет: "
+                            + "; ".join(f"„{t[:160]}{'…' if len(t) > 160 else ''}“" for _k, t in missing_blocks)
+                            + " ✗ НИЖЕ ПОРОГА")
+                        continue
                 bad += 1
                 sample = probes[0]
             continue

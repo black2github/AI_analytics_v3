@@ -280,6 +280,136 @@ def test_points_cli_code_and_visibility(tmp_path):
     assert rc == 2 and f"точка вызова „{P_BETA}“ не найдена" in out, out
 
 
+# ------------------------------------ потеря между пробами: ячейка сверяется всеми блоками (2026-12-15)
+LONG = ["Метод возвращает перечень действующих пропусков сотрудника организации",
+        "В ответ попадают только пропуска со сроком действия не раньше текущей даты",
+        "Гостевые пропуска метод возвращает отдельным блоком после основных",
+        "Запрос выполняется не чаще одного раза в минуту для одной организации",
+        "При недоступности бюро пропусков метод возвращает код временной ошибки"]
+SRC_L = SRC_B.replace("".join(f"<li>{x}</li>" for x in PRIV), "".join(f"<li>{x}</li>" for x in LONG))
+
+
+def _long_card(skip=None, name="long.md"):
+    return name, _call("".join(f"- {x}\n" for x in LONG if x != skip))
+
+
+def test_blocks_all_in_one_card_is_info():
+    rep, ok = check_heavy_pair_structure(BASE_B, SRC_L, call_texts=[_long_card()])
+    assert ok and any(r.startswith("i тяжёлая ячейка паспорта — в карточке вызова: 1 — «Привилегии» (long.md)")
+                      for r in rep), rep
+
+
+def test_blocks_lost_between_probes_is_named():
+    # последний пункт не попадает ни в одну из трёх проб: прежняя сверка печатала «в карточке все»
+    rep, ok = check_heavy_pair_structure(BASE_B, SRC_L, call_texts=[_long_card(skip=LONG[-1])])
+    line = next(r for r in rep if "✗ НИЖЕ ПОРОГА" in r)
+    assert not ok and "«Привилегии» стоит в long.md не целиком" in line and f"„{LONG[-1]}“" in line, rep
+    assert LONG[0] not in line and not any(r.startswith("i тяжёлая ячейка") for r in rep), rep
+
+
+def test_blocks_lost_one_hidden_in_longer_item_is_named():
+    # потерянный пункт — начало другого, более длинного пункта карточки
+    name, text = _long_card(skip=LONG[-1])
+    rep, ok = check_heavy_pair_structure(BASE_B, SRC_L,
+                                         call_texts=[(name, text + f"- {LONG[-1]} (прежняя редакция)\n")])
+    assert not ok and any(f"„{LONG[-1]}“" in r for r in rep), rep
+
+
+def test_blocks_one_stands_in_contract_is_info():
+    # НЕсрабатывание: пункт не потерян — он в самом контракте, остальное в карточке вызова;
+    # место пункта в ячейке безразлично
+    for x in LONG[2:]:
+        rep, ok = check_heavy_pair_structure(BASE_B + f"\n- {x}\n", SRC_L, call_texts=[_long_card(skip=x)])
+        assert ok and any("«Привилегии» (long.md)" in r for r in rep), (x, rep)
+
+
+def test_blocks_neither_in_card_nor_in_contract_is_named():
+    # один пункт стоит в контракте, другого нет ни там, ни там — назван только он
+    card = ("long.md", _call("".join(f"- {x}\n" for x in LONG if x not in (LONG[3], LONG[4]))))
+    rep, ok = check_heavy_pair_structure(BASE_B + f"\n- {LONG[3]}\n", SRC_L, call_texts=[card])
+    line = next(r for r in rep if "✗ НИЖЕ ПОРОГА" in r)
+    assert not ok and f"„{LONG[4]}“" in line and LONG[3] not in line, rep
+
+
+def test_blocks_naming_threshold_changes_text_not_verdict():
+    # пробы не проходят (первых пунктов нет): половина и больше — блоки названы, меньше — общая строка
+    def run(*kept):
+        return check_heavy_pair_structure(
+            BASE_B, SRC_L, call_texts=[("part.md", _call("".join(f"- {x}\n" for x in kept)))])
+
+    rep, ok = run(*LONG[2:])
+    assert not ok and any("стоит в part.md не целиком" in r and f"„{LONG[0]}“" in r and f"„{LONG[1]}“" in r
+                          for r in rep), rep
+    rep, ok = run(*LONG[3:])
+    assert not ok and any("расходится с эталоном конвертера ×1" in r for r in rep), rep
+    assert not any("не целиком" in r for r in rep), rep
+
+
+def test_blocks_torn_between_two_cards_still_flagged():
+    calls = [("a.md", _call("".join(f"- {x}\n" for x in LONG[:3]))),
+             ("b.md", _call("".join(f"- {x}\n" for x in LONG[3:])))]
+    rep, ok = check_heavy_pair_structure(BASE_B, SRC_L, call_texts=calls)
+    assert not ok and any("тяжёлых пар расходится" in r for r in rep), rep
+
+
+def test_points_lost_between_probes_in_one_card_is_named():
+    # перечень ссылок в одной карточке без последней точки
+    names = [f"[БЕТА] {x}" for x in LONG]
+    card = ("one.md", _call(INTRO + "\n\n" + "".join(f'- "{x}".\n' for x in names[:-1])))
+    ok, _i, lost, rep = _points(_src_points(*names), [card])
+    assert not ok and f"точка вызова „{names[-1]}“ не найдена" in lost[0], rep
+    assert not any(r.startswith("i тяжёлая ячейка") for r in rep), rep
+
+
+def test_points_named_in_contract_table_still_lost():
+    # точка исчезла из карточки потребителя, её название стоит в таблице «Потребители» контракта
+    for name in (P_BETA, P_BETA.replace("[БЕТА] ", "")):
+        base = BASE_P.replace("| beta | CALL-EXT-003 |", f"| beta | {name} |")
+        assert base != BASE_P
+        ok, info, lost, rep = _points(SRC_P, [CARD_ALFA, CARD_BETA], base=base)
+        assert not ok and not info and len(lost) == 1, rep
+        assert f"точка вызова „{P_BETA}“ не найдена ни в одной из 2" in lost[0], rep
+
+
+def test_points_long_name_in_two_column_table_still_lost():
+    # длинное название накрывает две пробы: строка «Потребителей» не принимается за строку паспорта
+    long_name = ("[БЕТА] Создать заявку на продление постоянного пропуска сотрудника организации "
+                 "во внешней системе бюро пропусков с уведомлением службы охраны (70)")
+    src = _src_points(long_name, P_ALFA, intro="Где:")
+    base = BASE_P.replace("| beta | CALL-EXT-003 |", f"| beta | {long_name} |")
+    calls = [CARD_ALFA, ("i.md", _call("Где:\n"))]
+    ok, _i, lost, rep = _points(src, calls, base=base)
+    assert not ok and f"„{long_name}“" in lost[0], rep
+
+
+def test_points_whole_cell_in_contract_passport_row_as_before():
+    # НЕсрабатывание: вся ячейка стоит строкой паспорта контракта — её судит check_heavy_cells
+    row = "| Где используется | " + INTRO + "<br>" + "<br>".join(f"- {x}" for x in (P_ALFA, P_OLD, P_BETA)) + " |"
+    base = BASE_P.replace("| Где используется | Потребители — в разделе «Потребители» и в docs сервисов |", row)
+    assert row in base
+    ok, info, lost, rep = _points(SRC_P, [CARD_ALFA], base=base)
+    assert ok and not info and not lost, rep
+
+
+def test_points_escaped_tag_after_id_inside_link():
+    # тег внутри ссылки экранирован и стоит после ID карточки
+    name = P_BETA.replace("[БЕТА]", "\\[БЕТА\\]")
+    card = ("beta2.md", _call(f"| Функция | Шаг |\n|---|---|\n| [FUN-CL-08 {name}](../fun-cl-08.md) | 1 |\n"))
+    ok, info, lost, rep = _points(SRC_P, [CARD_ALFA, CARD_BETA, card])
+    assert ok and f"„{P_BETA}“ (beta2.md)" in info[0], rep
+    foreign = ("beta2.md", card[1].replace("БЕТА", "ГАММА"))
+    ok, _i, lost, rep = _points(SRC_P, [CARD_ALFA, CARD_BETA, foreign])
+    assert not ok and f"„{P_BETA}“" in lost[0], rep
+
+
+def test_points_paragraph_in_contract_still_lost():
+    # абзац перечня засчитывается тоже только по карточке
+    beta = ("beta.md", CARD_BETA[1].replace(INTRO, ""))
+    base = BASE_P + f"\n{P_ALFA}\n"
+    ok, _i, lost, rep = _points(SRC_P, [beta, CARD_BETA2], base=base)
+    assert not ok and f"„{P_ALFA}“" in lost[0] and f"абзац „{INTRO}“ не найден" in lost[0], rep
+
+
 # ---------------------------------------------------------------- класс В
 HDR = ["Код параметра", "Наименование параметра"]
 ROWS = [["Msg/PostAddr/<item>/Type", "Тип адреса"], ["Msg/PostAddr/<item>", "Адрес"], ["Msg/Id", "ID"]]
