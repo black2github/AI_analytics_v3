@@ -8,6 +8,7 @@ sys.path.insert(0, str(_P(__file__).resolve().parents[2]))  # каталог у�
 from pathlib import Path
 from typing import Dict
 from typing import List
+from typing import NamedTuple
 from typing import Optional
 from typing import Tuple
 import json
@@ -174,6 +175,49 @@ def kit_of_root(docs: Path) -> Optional[Tuple[Path, str]]:
 
 
 _MANIFEST = "gpb-manifest.json"
+
+
+def confluence_export(root: Path) -> Optional[Path]:
+    """Выгрузка Confluence в корне репозитория — действующий признак слоя миграции (гид миграции,
+    «Признак жизни слоя»). Каталог sources/ без неё признаком не служит: у сервиса, созданного с
+    нуля, в нём лежат постановки."""
+    for rel in ("sources/confluence", "confluence"):
+        if (Path(root) / rel).is_dir():
+            return Path(root) / rel
+    return None
+
+
+class KitRole(NamedTuple):
+    docs_repo: bool     # комплект репозитория документации; иначе — рабочего репозитория
+    why: str            # признак, по которому решено, — для отчёта
+
+
+def kit_role(docs: Path) -> KitRole:
+    """Чей комплект — рабочего репозитория или репозитория документации — по месту каталога.
+    Признак один на гейт переноса (detect_layout), утилиту матрицы и самопроверку; выигрывает
+    первый подошедший (2026-12-16). Копия вне git: манифест ищется в каталоге комплекта и над ним,
+    выгрузка — только в самом каталоге."""
+    d = Path(docs).resolve()
+    decl = kit_of_root(d)
+    if decl is not None:
+        return KitRole(False, f"комплект {decl[1]}/ объявлен в профиле источников")
+    if domain_context(d) is not None:
+        return KitRole(True, "каталог комплекта — в таблице сервисов README домена")
+    top = next((p for p in [d, *d.parents] if (p / ".git").exists()), None)
+    if top != d:
+        if d.name == "docs":
+            return KitRole(False, "комплект в каталоге docs/")
+        if d.parent.name == "output":
+            return KitRole(False, f"комплект в каталоге output/{d.name}/")
+    root = top or d
+    if any((r / _MANIFEST).is_file() for r in ([root] if top is not None else [d, d.parent])):
+        return KitRole(True, f"{_MANIFEST} в корне")
+    export = confluence_export(root)
+    if export is not None:
+        return KitRole(False, f"выгрузка {export.relative_to(root).as_posix()}/ в корне")
+    if top is not None and top != d:
+        return KitRole(False, "комплект в подкаталоге, gpb-manifest.json в корне нет")
+    return KitRole(True, "матрица трассировки в корне")
 
 
 def _manifest_name(root: Path) -> Tuple[Optional[str], str]:

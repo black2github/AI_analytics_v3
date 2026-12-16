@@ -52,8 +52,8 @@
 #      в корне репозитория или комплекта не проверяется (замечание
 #      владельца 12.12); исправление — утилита yo_fix.py.
 #   Режим репозитория документации (2026-10-14): --src — целевой
-#      docs-<service-id>, комплект в корне (docs/ нет, матрица в корне, либо
-#      --docs .). Комплект проверяется на месте: CODEOWNERS и манифест — в
+#      docs-<service-id>; признак — место комплекта (kit_role в
+#      kitcheck/checks/source_profile.py) либо ключ --docs . Комплект проверяется на месте: CODEOWNERS и манифест — в
 #      самом репозитории (в его корне, как их читает GitLab; комплект может
 #      лежать в подкаталоге — 2026-10-28), журнал вопросов не ожидается, служебные файлы
 #      миграции в корне — блокер, --out отклоняется. Отчёт — расстояние до
@@ -276,7 +276,8 @@ import platform_sync as psync  # noqa: E402
 from kitcheck.checks._common import domain_context  # noqa: E402
 from kitcheck.fs import find_kit_file  # noqa: E402
 from kitcheck.checks.source_profile import (  # noqa: E402
-    _profile_path, declared_kits, kit_by_declaration, kit_of_root, kit_rows)
+    _profile_path, confluence_export, declared_kits, kit_by_declaration, kit_of_root, kit_role,
+    kit_rows)
 from kitcheck.checks.review_guards import (  # noqa: E402
     OQ_STATUS_RE, check_oq_close_form, oq_entries, oq_status_class)
 
@@ -1724,10 +1725,7 @@ def kit_inventory(gate: Gate, docs: Path, inventory: Optional[Path] = None,
 
 
 def find_sources(src_root: Path) -> Optional[Path]:
-    for rel in ("sources/confluence", "confluence"):
-        if (src_root / rel).is_dir():
-            return src_root / rel
-    return None
+    return confluence_export(src_root)
 
 
 def run_selfcheck(gate: Gate, staged: Path, sources: Optional[Path],
@@ -2322,23 +2320,26 @@ def check_kit_version(gate: Gate, docs: Path, out: Optional[Path],
 # --- оркестровка ----------------------------------------------------------------
 
 def detect_layout(src_root: Path, docs_name: str) -> Tuple[Optional[Path], bool]:
-    """(каталог комплекта, режим репозитория документации). Рабочий репозиторий
-    миграции несёт комплект в `docs/`; репозиторий документации (целевой,
-    `docs-<service-id>`) — в корне: там есть матрица трассировки, а `docs/` нет.
-    Ключ --docs . включает режим явно. Комплект команды в репозитории домена
-    (`--src <клон> --docs <каталог>`, каталог — строка таблицы «Комплекты команд»
-    README домена, матрица трассировки в нём) — тоже репозиторий документации: режим
-    определяется по объявлению домена, а не по форме ключей (решение постановщика 15.11)."""
+    """(каталог комплекта, режим репозитория документации). Каталог — `<--src>/<--docs>`, а когда
+    его нет — сам --src с матрицей трассировки в корне. Режим — по месту комплекта (kit_role), а не
+    по форме ключей: `--src <клон> --docs <каталог>` и `--src <клон>/<каталог>` читаются одинаково.
+    Ключ --docs . включает режим репозитория документации явно."""
     docs = src_root / docs_name
     if docs_name in (".", "") or docs.resolve() == src_root.resolve():
         return src_root, True
     if docs.is_dir():
-        if (docs / "traceability-matrix.md").is_file() and domain_context(docs) is not None:
-            return docs, True
-        return docs, False
+        return docs, (docs / "traceability-matrix.md").is_file() and kit_role(docs).docs_repo
     if (src_root / "traceability-matrix.md").is_file():
-        return src_root, True
+        return src_root, kit_role(src_root).docs_repo
     return None, False
+
+
+def layout_reason(docs: Path, docs_name: str, docs_repo: bool) -> str:
+    """Признак, по которому detect_layout выбрал режим, — для строки отчёта."""
+    role = kit_role(docs)
+    if docs_name not in (".", "") and role.docs_repo == docs_repo:
+        return role.why
+    return "ключ --docs ." if docs_repo else "матрицы трассировки в комплекте нет"
 
 
 def run_gate(src_root: Path, docs_name: str = "docs", out: Optional[Path] = None,
@@ -2419,8 +2420,8 @@ def run_gate(src_root: Path, docs_name: str = "docs", out: Optional[Path] = None
         copied, skipped = stage_kit(docs, staged)
         nfr_staged: Optional[Path] = None   # каталог НФТ рядом с docs/, перенесённый в сборку
         if docs_repo:
-            gate.add("i", "РЕЖИМ", "репозиторий документации: комплект проверяется на месте "
-                     "(в корне --src); условия переноса читаются как соответствие действующей "
+            gate.add("i", "РЕЖИМ", f"репозиторий документации ({layout_reason(docs, docs_name, True)}): "
+                     "комплект проверяется на месте; условия переноса читаются как соответствие действующей "
                      "раскладке, а не как проверка переноса", check="раскладка")
             gate.add("✓", "TECH-026", f"комплект в корне репозитория документации: {copied} файлов",
                      check="комплект в целевой раскладке")
@@ -2433,7 +2434,8 @@ def run_gate(src_root: Path, docs_name: str = "docs", out: Optional[Path] = None
                 gate.add("✓", "TECH-027", "служебных файлов миграции в репозитории нет",
                          check="служебные файлы миграции")
         else:
-            gate.add("✓", "TECH-026", f"собран в корне без обёртки docs/: {copied} файлов",
+            gate.add("✓", "TECH-026", f"собран в корне без обёртки docs/: {copied} файлов; "
+                     f"рабочий репозиторий ({layout_reason(docs, docs_name, False)})",
                      check="комплект в целевой раскладке")
             gate.add("✓", "TECH-027", f"служебных файлов миграции не перенесено: {len(skipped)}"
                      + (f" ({', '.join(skipped[:4])}{'…' if len(skipped) > 4 else ''})" if skipped

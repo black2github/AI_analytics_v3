@@ -21,6 +21,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 from app.scripts.CI import selfcheck as sc
 from app.scripts.CI import source_coverage as cov
 from app.scripts.CI.kitcheck.checks import source_profile as sp
@@ -230,9 +232,14 @@ def test_detect_layout_domain_kit_forms(tmp_path):
     tgt = domain(tmp_path)
     assert tg.detect_layout(tgt / "bc", "docs") == (tgt / "bc", True)
     assert tg.detect_layout(tgt, "bc") == (tgt / "bc", True)
-    # каталог не из таблицы домена — рабочий режим, как прежде
+    # каталог не из таблицы домена: при манифесте в корне репозитория — документация, без
+    # манифеста — рабочий (решение 2026-12-16; прежде, с 15.11, — всегда рабочий)
     make(tgt / "zz" / "traceability-matrix.md", MATRIX)
+    assert tg.detect_layout(tgt, "zz") == (tgt / "zz", True)
+    assert tg.detect_layout(tgt / "zz", "docs") == (tgt / "zz", True)
+    (tgt / "gpb-manifest.json").unlink()
     assert tg.detect_layout(tgt, "zz") == (tgt / "zz", False)
+    assert tg.detect_layout(tgt / "zz", "docs") == (tgt / "zz", False)
     # рабочий репозиторий: docs/ без домена — как прежде
     src = src_repo(tmp_path)
     assert tg.detect_layout(src, "docs") == (src / "docs", False)
@@ -267,3 +274,74 @@ def test_gate_source_second_kit_unchanged(tmp_path):
     text = "\n".join(lines)
     assert f"комплект {KIT}/ объявлен в профиле источников" in text, text
     assert "комплект прогона" not in text and "разметка комплекта: основной" not in text, text
+
+
+# ---------------------------------------------------------------- чей комплект: признак один
+
+def _role(root: Path, kit: str, git=True, readme="", manifest=False, export=None):
+    root.mkdir(parents=True, exist_ok=True)
+    if git:
+        (root / ".git").mkdir(exist_ok=True)
+    if readme:
+        make(root / "README.md", readme)
+    if manifest:
+        make(root / "gpb-manifest.json", json.dumps({"name": REPO}))
+    if export:
+        (root / export).mkdir(parents=True)
+    make(root / kit / "traceability-matrix.md", MATRIX)
+    return sp.kit_role(root / kit)
+
+
+TABLE = "| service-id | Слот | Название |\n|---|---|---|\n| bc | BC | Карты |\n"
+
+
+@pytest.mark.parametrize("n, kit, kw, docs_repo, why", [
+    (1, "docs", {}, False, "docs/"),
+    (2, "output/okfs", {}, False, "output/okfs/"),
+    (3, "payment", {"manifest": True}, True, "gpb-manifest.json в корне"),
+    (4, "payment", {}, False, "gpb-manifest.json в корне нет"),
+    (5, "bc", {"readme": TABLE}, True, "README домена"),
+    (6, ".", {}, True, "матрица трассировки в корне"),
+    (7, ".", {"manifest": True}, True, "gpb-manifest.json в корне"),
+    (8, ".", {"export": "confluence"}, False, "выгрузка confluence/ в корне"),
+    (9, ".", {"export": "sources/confluence"}, False, "выгрузка sources/confluence/ в корне"),
+    (10, ".", {"export": "sources/postanovki"}, True, "матрица трассировки в корне"),   # сервис с нуля
+    # объявление сильнее места: комплект профиля — рабочий и под таблицей сервисов, и при манифесте
+    (11, "bc", {"readme": profile("| 900002 | комплект bc |\n") + "\n" + TABLE, "manifest": True}, False, "профиле"),
+    # копия вне git
+    (12, "docs", {"git": False}, False, "docs/"),
+    (13, "output/okfs", {"git": False}, False, "output/okfs/"),
+    (14, "payment", {"git": False, "manifest": True}, True, "gpb-manifest.json в корне"),
+    (15, ".", {"git": False, "export": "confluence"}, False, "выгрузка"),
+    (16, "payment", {"git": False, "export": "confluence"}, True, "матрица трассировки в корне"),
+])
+def test_kit_role_by_place(tmp_path, n, kit, kw, docs_repo, why):
+    role = _role(tmp_path / f"repo{n}", kit, **kw)
+    assert role.docs_repo is docs_repo and why in role.why, role
+
+
+def test_clone_named_docs_or_lying_in_output_is_judged_as_a_root(tmp_path):
+    """Папка клона названа docs или лежит в output/ — это корень репозитория, а не каталог в нём."""
+    assert _role(tmp_path / "docs", ".").docs_repo
+    assert _role(tmp_path / "output" / "x", ".").docs_repo
+
+
+def test_gate_names_the_sign_and_key_forms_agree(tmp_path):
+    root = tmp_path / "docs-dom"
+    _role(root, "payment", manifest=True)
+    for kw in ({"src_root": root / "payment"}, {"src_root": root, "docs_name": "payment"}):
+        lines, _r, data = tg.run_gate(no_validator=True, **kw)
+        assert data["docs_repo"], lines
+        assert any("репозиторий документации (gpb-manifest.json в корне)" in ln for ln in lines), lines
+    _role(tmp_path / "src-x", "docs")
+    lines, _r, data = tg.run_gate(tmp_path / "src-x", no_validator=True)
+    assert not data["docs_repo"] and any("рабочий репозиторий (комплект в каталоге docs/)" in ln for ln in lines), lines
+
+
+def test_explicit_dot_key_keeps_the_docs_mode(tmp_path):
+    root = tmp_path / "src-y"
+    _role(root, ".", export="confluence")
+    assert tg.detect_layout(root, "docs") == (root, False)
+    assert tg.detect_layout(root, ".") == (root, True)
+    lines, _r, _d = tg.run_gate(root, docs_name=".", no_validator=True)
+    assert any("репозиторий документации (ключ --docs .)" in ln for ln in lines), lines
