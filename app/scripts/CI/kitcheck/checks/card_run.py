@@ -7,7 +7,7 @@
 from dataclasses import dataclass, field
 from pathlib import Path
 import re
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, NamedTuple, Optional, Set, Tuple
 from .. import fs as _fs
 from ..core import Check, run_checks
 from ..html import _fm_head
@@ -36,7 +36,12 @@ from .card_steps import (
     CALL_ID_PATTERN, _step_bodies, check_behavior_nesting, check_behavior_numbering,
     check_nesting_depth, check_step_body_structure, check_step_markers
 )
-from .card_deviation import apply_notes as apply_deviation_notes, blank_notes
+from .card_deviation import (
+    Corrections, apply_notes as apply_deviation_notes, blank_corrections, blank_notes, find_corrections
+)
+from .card_model import (
+    ModelText, Targets, attr_keys, check_attribute_rows, lost_passport_blocks
+)
 
 # предфильтр заметки об отклонении: без этих слов в карточках группы разбор не вызывается
 _DEVIATION_HINT_RE = re.compile(r"санкционированн\w*\s+отклонени", re.I)
@@ -90,7 +95,12 @@ def check_file(md_path: Path, min_valid_pct: float = 95.0,
     text = _fs.read_text(md_path, encoding="utf-8")
     report: List[str] = [f"проверка карточки: {md_path.name}"]
     ok = True
+    # дословные значения якорных колонок — по всем страницам карточки: параметр со страницы,
+    # стоящей в confluence_page_ids не первой, перенесён дословно так же (2026-12-16)
     src_literals = source_role_literals(source_text) if source_text else None
+    if src_literals is not None and amnesty_text:
+        for role, vals in source_role_literals(amnesty_text).items():
+            src_literals.setdefault(role, set()).update(vals)
 
     lines = text.splitlines()
     # проверки карточки — реестр FILE_CHECKS (ядро kitcheck.core): порядок реестра —
@@ -446,8 +456,66 @@ def _rc_tuz_formula(fx: "_SourceCtx") -> Tuple[List[str], bool]:
     return report, ok
 
 
+def _card_head(text: str) -> Tuple[str, str]:
+    """(id, type) шапки карточки; нет поля — пусто."""
+    head = _fm_head(text)
+    i = re.search(r"^id:\s*['\"]?([\w.-]+)", head, re.M)
+    t = re.search(r"^type:\s*([\w-]+)", head, re.M)
+    return (i.group(1) if i else ""), (t.group(1) if t else "")
+
+
+@_fs.memoize()
+def _page_card_ids(docs_root: Path) -> Dict[str, Set[str]]:
+    """page_id → ID карточек комплекта, у которых он стоит в confluence_page_ids."""
+    out: Dict[str, Set[str]] = {}
+    for pid, paths in _page_artifact_index(docs_root).items():
+        ids = {_card_head(_fs.read_text(p, encoding="utf-8", errors="replace"))[0] for p in paths}
+        if ids - {""}:
+            out[pid] = ids - {""}
+    return out
+
+
+class _Model(NamedTuple):
+    """Карточки модели данных группы сверки и каталога — для сверки в записи чистовика."""
+    cards: List[Tuple[str, str]]        # [(ID, текст)] карточек группы типа data-model
+    catalogue: List[Tuple[str, str]]    # [(ID, текст)] каталога главной карточки
+    group_texts: List[str]              # тексты всех карточек группы
+    corrected: Optional[Corrections]
+    warnings: List[str]
+    page_cards: Dict[str, Set[str]]
+
+    def targets(self, page: object) -> Targets:
+        return Targets(page, self.page_cards)
+
+    def group(self, page: object) -> ModelText:
+        return ModelText(self.group_texts, self.targets(page))
+
+    def whole(self, page: object) -> ModelText:
+        return ModelText(self.group_texts + [t for _i, t in self.catalogue
+                                             if t not in self.group_texts], self.targets(page))
+
+
+def _model_of(fx: "_SourceCtx") -> Optional[_Model]:
+    """Контекст сверки модели данных или None — в группе нет карточки типа data-model. Заметки об
+    исправлении из текстов вырезаны: цитата источника в заметке потерю не закрывает."""
+    texts = [(f, _fs.read_text(f, encoding="utf-8", errors="replace")) for f in fx.files]
+    heads = [(f, t, *_card_head(t)) for f, t in texts]
+    cards = [(i, f, t) for f, t, i, ctype in heads if ctype == "data-model"]
+    if not cards:
+        return None
+    items, warns = find_corrections([(f.name, t) for _i, f, t in cards], {i for i, _f, _t in cards})
+    catalogue = [(_card_head(t)[0], blank_corrections(t)) for t in (
+        _fs.read_text(f, encoding="utf-8", errors="replace")
+        for f in sorted(fx.main_file.parent.glob("*.md")))]
+    return _Model([(i, blank_corrections(t)) for i, _f, t in cards], catalogue,
+                  [blank_corrections(blank_notes(t)) for _f, t in texts],
+                  Corrections(items, attr_keys) if items else None, warns,
+                  _page_card_ids(Path(fx.docs_root)) if fx.docs_root is not None else {})
+
+
 def _rc_source_cell_completeness(fx: "_SourceCtx") -> Tuple[List[str], bool]:
     files, card_text, combined, main_file, src_text = fx.files, fx.card_text, fx.combined, fx.main_file, fx.src_text
+    docs_root = fx.docs_root
     report: List[str] = []
     ok = True
     # полнота ячеек источника — reverse-карточки модели данных
@@ -461,10 +529,28 @@ def _rc_source_cell_completeness(fx: "_SourceCtx") -> Tuple[List[str], bool]:
             _fs.read_text(f, encoding="utf-8")
             for f in sorted(main_file.parent.glob("*.md"))
             if f not in files)
-        corpus_txt = combined + "\n\n" + strip_html_comments(sib)
-        cov_rep, cov_ok = check_cell_coverage(src_text, corpus_txt)
+        model = _model_of(fx)
+        corpus_txt = blank_corrections(combined) + "\n\n" + strip_html_comments(sib)
+        report.extend(model.warnings)
+        cov_rep, cov_ok = check_cell_coverage(src_text, corpus_txt, model=model.whole(fx.source_path),
+                                              corrected=model.corrected)
         report.extend(cov_rep)
         ok = ok and cov_ok
+        # составная колонка «Обязательность / Уникальность» и сущность реквизита — по строке
+        # атрибута: главная страница и дополнительные (2026-12-16)
+        pages = [(fx.source_path, src_text, "")]
+        mains = _main_page_index(Path(docs_root)) if docs_root is not None else {}
+        for p, owner in _table_literal_extras(fx):
+            p_text = _fs.read_text(p, encoding="utf-8", errors="replace")
+            # страница другой карточки (обзор модели данных перечисляет страницы сущностей) — её
+            # строки сверены у той карточки
+            if owner is None and not set(mains.get(_page_id_of(p_text), [])) - set(files):
+                pages.append((p, p_text, f" ({_extra_page_tag(p, p_text)})"))
+        for page, page_text, tag in pages:
+            row_rep, row_ok = check_attribute_rows(page_text, model.cards, model.targets(page),
+                                                   model.catalogue, corrected=model.corrected)
+            report.extend(ln if ln.startswith(" ") else ln + tag for ln in row_rep)
+            ok = ok and row_ok
     return report, ok
 
 
@@ -820,9 +906,15 @@ def _rc_source_comparison(fx: "_SourceCtx") -> Tuple[List[str], bool]:
         linked_calls = _group_linked_calls(fx, m_type.group(1) if m_type is not None else None)
         # значение страницы перенесено, если оно есть в любой карточке с этой страницей в
         # confluence_page_ids (главной или дополнительной): вердикт — по объединению таких карточек
+        model = _model_of(fx)
+        # запись чистовика, номер строки и составная колонка — только у карточки модели данных
+        is_model = m_type is not None and m_type.group(1) == "data-model"
         src_report, src_ok = check_source_tables(
-            combined, src_text, thin_call=thin_call, linked_calls=linked_calls, thin_label=thin_label,
+            blank_corrections(combined) if is_model else combined,
+            src_text, thin_call=thin_call, linked_calls=linked_calls, thin_label=thin_label,
             base_contract=is_base,
+            model=model.group(fx.source_path) if is_model else None,
+            corrected=model.corrected if is_model else None,
             page_artifacts=_page_cards(docs_root, _page_id_of(src_text), files) or None)
         # сводные типы (глоссарий, видения) — как у литералов: доп. страницы они обобщают, а не
         # переносят; число несверенных страниц видно приёмке
@@ -837,6 +929,8 @@ def _rc_source_comparison(fx: "_SourceCtx") -> Tuple[List[str], bool]:
             p_rep, p_ok = check_source_tables(
                 combined, p_text, thin_call=_owner_thin(owner), linked_calls=linked_calls,
                 thin_label=_owner_label(owner), base_contract=is_base,
+                model=model.group(p) if is_model else None,
+                corrected=model.corrected if is_model else None,
                 page_artifacts=_page_cards(docs_root, _page_id_of(p_text), files) or None)
             tag = _owner_tag(p, p_text, owner)
             src_report = src_report + [_extra_table_line(ln, tag) for ln in p_rep]
@@ -959,12 +1053,16 @@ def _rc_source_comparison(fx: "_SourceCtx") -> Tuple[List[str], bool]:
         for f in files:
             t = _fs.read_text(f, encoding="utf-8", errors="replace")
             ft = re.search(r"^type:\s*([\w-]+)", _fm_head(t), re.M)
-            if ft and ft.group(1) in _PASSPORT_ROW_TYPES:
+            # паспорт модели данных — тоже таблицей, но вместе с полнотой ячейки (2026-12-16)
+            if ft and ft.group(1) in _PASSPORT_ROW_TYPES + ("data-model",):
                 contract_cards.append((ft.group(1), strip_html_comments(t)))
         hc_report, hc_ok = check_heavy_cells(
             combined, src_text,
             passport_rows_ok=card_type in _PASSPORT_ROW_TYPES, card_type=card_type,
-            passport_rows=passport_row_keys(contract_cards))
+            passport_rows=passport_row_keys(contract_cards),
+            lost_blocks=((lambda cell, outside_tables=False: lost_passport_blocks(
+                cell, model.group_texts, model.targets(fx.source_path), outside_tables))
+                if model else None))
         report.extend(hc_report)
         ok = ok and hc_ok
         # К-25d: профили вынесенных лейбл-секций против эталона

@@ -12,7 +12,10 @@ from ..html import (
     _BR_RE, _fm_body, _fm_head, _norm_cell, _plain, _title_key, expand_grid, find_top_tables,
     parse_md_tables
 )
-from ..columns import _COLUMN_RULES, _is_section_row, obligation_title, validate_columns
+from ..columns import (
+    _COLUMN_RULES, _is_section_row, is_number_column, is_pair_column, is_row_number,
+    obligation_title, validate_columns
+)
 from ..md import blank_nav_lists, split_cells, strip_html_comments, strip_row
 from .card_common import _LAYOUT_ROW_RE, layout_label_rows, layout_row
 
@@ -155,8 +158,13 @@ def _cover_fragments(cell: str) -> List[str]:
     резалась пополам, и правая половина тащила сырой URL в требуемые
     фрагменты — гейт требовал то, что запрещает правило чистовика
     (блокер ISS-01, найден исполнителем, 2026-08-27)."""
+    return [f for chunk in _BR_RE.split(cell) for f in _chunk_fragments(chunk)]
+
+
+def _chunk_fragments(chunk: str) -> List[str]:
+    """Фрагменты одной строки ячейки (между <br>)."""
     frags: List[str] = []
-    for chunk in _BR_RE.split(cell):
+    if chunk:
         chunk = _COVER_EXAMPLE_RE.sub("", _cover_norm(chunk))
         for part in _COVER_SPLIT_RE.split(chunk):
             part = part.strip(" .,;:-")
@@ -243,13 +251,21 @@ def _fragment_covered(frag: str, corpus: str, corpus_ns: str) -> bool:
 
 
 def check_cell_coverage(source_text: str,
-                        corpus_text: str) -> Tuple[List[str], bool]:
+                        corpus_text: str,
+                        model=None,
+                        corrected=None) -> Tuple[List[str], bool]:
     """Каждый фрагмент непустых ячеек «Тип»/«Описание»/«Комментарии»
     строк данных источника должен быть покрыт текстом комплекта в
-    нормальной форме. Секционные строки и повторы шапки — не данные."""
+    нормальной форме. Секционные строки и повторы шапки — не данные.
+
+    model — card_model.ModelText: фрагмент, которого нет дословно, ищется в записи чистовика
+    (`<X>` = `ENT-NNN.«X»`, ссылка на страницу = ссылка на её карточку, `=` = `==`).
+    corrected — card_deviation.Corrections: потеря в строке атрибута, названного заметкой об
+    исправлении, — предупреждение с текстом источника, не брак."""
     corpus = _fold_homoglyphs(_cover_norm(corpus_text))
     corpus_ns = corpus.replace(" ", "")
     lost: List[str] = []
+    fixed: List[str] = []
     checked = 0
     for t in find_top_tables(source_text):
         grid = expand_grid(t)
@@ -273,22 +289,31 @@ def check_cell_coverage(source_text: str,
             for i in cols:
                 if i >= len(r) or not r[i].strip():
                     continue
-                for frag in _cover_fragments(r[i]):
-                    checked += 1
-                    if not _fragment_covered(frag, corpus, corpus_ns):
-                        lost.append(f"строка «{label}», колонка "
-                                    f"«{_norm_cell(header[i])[:24]}»: "
-                                    f"не покрыт фрагмент {frag[:90]!r}")
+                for chunk in _BR_RE.split(r[i]):
+                    frags = _chunk_fragments(chunk)
+                    checked += len(frags)
+                    gone = [f for f in frags if not _fragment_covered(f, corpus, corpus_ns)]
+                    if gone and model is not None and model.covers(chunk):
+                        continue
+                    note = (corrected.of(r[name_idx]) if gone and corrected is not None
+                            and name_idx is not None and name_idx < len(r) else None)
+                    if note is not None:
+                        fixed.extend(note.warning(f) for f in gone)
+                        continue
+                    lost.extend(f"строка «{label}», колонка "
+                                f"«{_norm_cell(header[i])[:24]}»: "
+                                f"не покрыт фрагмент {f[:90]!r}" for f in gone)
     if lost:
-        return ([f"полнота ячеек источника: потеряно {len(lost)} из "
+        return (fixed + [f"полнота ячеек источника: потеряно {len(lost)} из "
                  f"{checked} фрагментов ✗ НИЖЕ ПОРОГА (хвост ячейки "
                  "Тип/Описание обязан быть покрыт текстом комплекта "
                  "дословно; ссылка на справочник дополняет, не заменяет)"]
                 + [f"   {ln}" for ln in lost[:12]]
                 + ([f"   … и ещё {len(lost) - 12}"] if len(lost) > 12
                    else []), False)
-    return ([f"полнота ячеек источника: фрагментов {checked}, "
-             "потерь 0 ✓"], True)
+    return (fixed + [f"полнота ячеек источника: фрагментов {checked}, "
+                     + (f"исправлено по заметке {len(fixed)}, " if fixed else "")
+                     + "потерь 0 ✓"], True)
 
 
 # Кавычечные литералы источника: тексты в «ёлочках» и прямых кавычках —
@@ -1222,6 +1247,29 @@ def _cmp_text(v: str) -> str:
     return re.sub(r"\s+", " ", v).strip()
 
 
+_PAIR_TAIL_RE = re.compile(r"<br\s*/?>|\(", re.I)
+
+
+def pair_value(cell: str) -> str:
+    """Значение обязательности: первая строка ячейки без пояснения в скобках."""
+    return _norm_cell(_PAIR_TAIL_RE.split(cell, maxsplit=1)[0]).strip(" .,;*")
+
+
+def pair_tail(cell: str) -> str:
+    """Пояснение составной ячейки после значений («Да/Да<br>(код + наименование)») или пусто."""
+    m = _PAIR_TAIL_RE.search(cell)
+    return cell[m.start():] if m and _norm_cell(cell[m.start():]) else ""
+
+
+def split_pair(title: str, cell: str) -> Optional[Tuple[str, str]]:
+    """(обязательность, уникальность) составной ячейки в порядке заголовка или None."""
+    parts = [p.strip() for p in pair_value(cell).split("/")]
+    if len(parts) != 2 or not all(parts):
+        return None
+    k = _title_key(title)
+    return (parts[0], parts[1]) if k.index("обяз") < k.index("уник") else (parts[1], parts[0])
+
+
 def _is_passport_label(cell: str) -> bool:
     """Первая ячейка строки паспорта: целиком жирный лейбл (К-35) либо обычный текст —
     короткий (не длиннее 6 слов и 60 символов, без точки внутри) с двоеточием в конце или
@@ -1320,7 +1368,9 @@ def check_source_tables(card_text: str, source_text: str,
                         linked_calls: Optional[List[Tuple[str, str]]] = None,
                         page_artifacts: Optional[List[Tuple[str, str]]] = None,
                         thin_label: str = "тонкая карточка вызова",
-                        base_contract: bool = False
+                        base_contract: bool = False,
+                        model=None,
+                        corrected=None
                         ) -> Tuple[List[str], bool]:
     """Сверка с источником: каждая ГОТОВАЯ markdown-таблица источника (вне
     сырого HTML — например «Коды банковских продуктов») обязана присутствовать
@@ -1342,7 +1392,12 @@ def check_source_tables(card_text: str, source_text: str,
     лейблами «Где используется» и «Документация» не требуются (шаблон contract-call.md, раздел A:
     содержимое потребителя — в «Процессы» его карточки вызова, документ — файлом в files/ или
     строкой «Документация АС» README папки) — i-строка с числом; строку карточки сторожит
-    extint_registry.py --check."""
+    extint_registry.py --check.
+
+    model — card_model.ModelText, только у карточки модели данных: номер строки из колонки «№» не
+    требуется, составная колонка «Обязательность / Уникальность» сверяется по строке атрибута
+    (card_model.check_attribute_rows), прочая ячейка ищется ещё и в записи чистовика (§7, §2).
+    corrected — заметка об исправлении, как у check_cell_coverage."""
     report: List[str] = []
     ok = True
     card_norm = _cmp_text(card_text)
@@ -1388,6 +1443,10 @@ def check_source_tables(card_text: str, source_text: str,
         # доступна функция: | …», «Код привилегии | …») и без строки шапки — первая строка
         # паспорта стала заголовком таблицы. Лейблы не требуются, как у жирного паспорта;
         # значение строки-«шапки» проверяется наравне со строками (раньше терялось молча).
+        number_cols = {i for i, h in enumerate(hdr) if model is not None and is_number_column(h)}
+        pair_cols = {i for i, h in enumerate(hdr) if model is not None and is_pair_column(h)}
+        name_idx = next((i for i, h in enumerate(hdr) if i not in number_cols and re.search(
+            r"атрибут|наимен|назван|поле", _title_key(h))), None)
         kind = passport_kind(hdr, rows)
         bold_passport = kind == "bold"
         plain_passport = kind == "plain"
@@ -1433,6 +1492,12 @@ def check_source_tables(card_text: str, source_text: str,
             for ci, cell in enumerate(row):
                 if ci in skip_cols:
                     continue
+                if ci in number_cols and is_row_number(cell):
+                    continue
+                if ci in pair_cols and split_pair(hdr[ci], cell) is not None:
+                    cell = pair_tail(cell)
+                    if not cell:
+                        continue
                 cv = _norm_cell(cell)
                 # обрезки текстового CriticMarkup («++}», «{++», «~~}») —
                 # разметка правок, не содержимое: вход с невлитыми
@@ -1479,6 +1544,13 @@ def check_source_tables(card_text: str, source_text: str,
                 if cv and _cmp_text(cell) not in card_norm:
                     if _in_page_cards(_cmp_text(cell)):
                         on_page.append(cell.strip()[:60])
+                        continue
+                    if model is not None and model.covers(cell):
+                        continue
+                    note = (corrected.of(row[name_idx]) if corrected is not None
+                            and name_idx is not None and name_idx < len(row) else None)
+                    if note is not None:
+                        report.append(note.warning(cell.strip()))
                         continue
                     missing.append(cell.strip()[:60])
         if plain_passport:

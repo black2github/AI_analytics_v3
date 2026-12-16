@@ -29,7 +29,12 @@
   упоминаний; группа без ✗ получает знак ⚠ (selfcheck), гейт переносит строку предупреждением.
   Не найденный элемент, шаг заметки, присутствующий в карточке, заметка без перечня, даты или
   слова «решение» — отдельные предупреждения, по ним ничего не снимается.
-- «Исправлено как санкционированное отклонение …» (гомоглиф, опечатка) не разбирается.
+- «Исправлено как санкционированное отклонение, решение <кого> <дата> …» (2026-12-16) читается у
+  карточки модели данных: адрес исправленного — `ENT-NNN.«Атрибут»` в пунктах списка под абзацем
+  или в самом абзаце после даты (до «:» пункта; дальше — пояснение). Из источника ничего не
+  вырезается: потеря в строке НАЗВАННОГО атрибута становится предупреждением с текстом источника,
+  остальные строки судятся как прежде. Без даты или слова «решение» заметка ничего не снимает —
+  предупреждение. У карточек других типов заметка не разбирается.
 - Без заметки ничего не вызывается: отчёт прежний до байта.
 
 Слой — миграция: снятие действует только на сверку с выгрузкой."""
@@ -143,6 +148,118 @@ def find_notes(cards: List[Tuple[str, str]]) -> Tuple[List[Note], List[str]]:
                 continue
             notes.append(Note(name, parsed[0], parsed[1]))
     return notes, warns
+
+
+_CORRECTED_RE = re.compile(r"исправлен", re.I)
+_ATTR_ADDRESS_RE = re.compile(
+    r"([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d+(?:\.\d+)*)(?:\s[^\]«»]*\]\([^)]*\))?\s*\.\s*"
+    r"«([^«»]*(?:«[^«»]*»[^«»]*)*)»")
+_LIST_ITEM_RE = re.compile(r"^\s*(?:[-+*]|\d+[.)])\s+")
+
+
+class Correction:
+    """Исправленный атрибут: карточка с заметкой, ID, название и дата решения."""
+
+    def __init__(self, card: str, date: str, card_id: str, attr: str):
+        self.card, self.date, self.card_id, self.attr = card, date, card_id, attr
+
+    def warning(self, source_text: str) -> str:
+        return (f"{DEVIATION_PREFIX} (решение {self.date}, {self.card}): исправлено "
+                f"{self.card_id}.«{self.attr}»; в источнике: «{source_text[:200]}»")
+
+
+class Corrections:
+    """Исправленные атрибуты карточек группы; `of` — исправление строки источника по названию."""
+
+    def __init__(self, items: List[Correction], keys_of):
+        self._keys_of = keys_of
+        self._by_key = {}
+        for c in items:
+            for k in keys_of(c.attr):
+                self._by_key.setdefault(k, c)
+
+    def __bool__(self) -> bool:
+        return bool(self._by_key)
+
+    def of(self, title: str) -> Optional[Correction]:
+        return next((self._by_key[k] for k in self._keys_of(title) if k in self._by_key), None)
+
+
+def _is_correction_note(par: str) -> bool:
+    return bool(_SANCTIONED_RE.search(par) and _CORRECTED_RE.search(par)
+                and not _NOT_MOVED_RE.search(par))
+
+
+def _before_colon(item: str) -> str:
+    """Адресная часть пункта — до первого «:» вне «…»."""
+    depth = 0
+    for k, ch in enumerate(item):
+        if ch == "«":
+            depth += 1
+        elif ch == "»":
+            depth = max(0, depth - 1)
+        elif ch == ":" and depth == 0:
+            return item[:k]
+    return item
+
+
+def _correction_spans(text: str) -> List[Tuple[int, int, str, List[str]]]:
+    """[(первая строка, последняя строка, абзац, пункты списка под ним)] заметок об исправлении."""
+    pars = _paragraphs(text)
+    lines = text.splitlines()
+    out: List[Tuple[int, int, str, List[str]]] = []
+    for n, (a, b, _par) in enumerate(pars):
+        head = [ln for ln in lines[a:b + 1]]
+        cut = next((i for i, ln in enumerate(head) if _LIST_ITEM_RE.match(ln)), len(head))
+        par = " ".join(x.strip() for x in head[:cut])
+        if not _is_correction_note(par):
+            continue
+        tail, end = head[cut:], b
+        if not tail:
+            # список отделён пустой строкой; пункты могут идти и вразрядку
+            for a2, b2, _p in pars[n + 1:]:
+                if not _LIST_ITEM_RE.match(lines[a2]):
+                    break
+                tail, end = tail + lines[a2:b2 + 1], b2
+        items: List[str] = []
+        for ln in tail:
+            if _LIST_ITEM_RE.match(ln):
+                items.append(_LIST_ITEM_RE.sub("", ln).strip())
+            elif items:
+                items[-1] += " " + ln.strip()
+        out.append((a, end, par, items))
+    return out
+
+
+def find_corrections(cards: List[Tuple[str, str]], own_ids) -> Tuple[List[Correction], List[str]]:
+    """(исправленные атрибуты карточек own_ids, предупреждения о заметках без даты, слова «решение»
+    или адреса) по текстам карточек [(имя, текст)]."""
+    out: List[Correction] = []
+    warns: List[str] = []
+    for name, text in cards:
+        for _a, _b, par, items in _correction_spans(text):
+            dm = _DATE_RE.search(par)
+            parts = items or ([x for x in par[dm.end():].split(";")] if dm else [])
+            found = [m.groups() for x in parts
+                     for m in _ATTR_ADDRESS_RE.finditer(_before_colon(x) if items else x)]
+            if not (dm and _DECISION_RE.search(par) and found):
+                warns.append(f"предупреждение: заметка об исправлении без даты, слова «решение» или "
+                             f"адреса ENT-NNN.«Атрибут» — ничего не снято ({name}: «{par[:90]}…»)")
+                continue
+            out += [Correction(name, dm.group(1), i, attr) for i, attr in found if i in own_ids]
+    return out, warns
+
+
+def blank_corrections(text: str) -> str:
+    """Заметки об исправлении — пустыми строками: цитата источника в заметке потерю не закрывает."""
+    spans = _correction_spans(text)
+    if not spans:
+        return text
+    lines = text.split("\n")
+    for a, b, _p, _i in spans:
+        for i in range(a, b + 1):
+            lines[i] = "\r" if lines[i].endswith("\r") else ""
+    return "\n".join(lines)
 
 
 def blank_notes(text: str) -> str:

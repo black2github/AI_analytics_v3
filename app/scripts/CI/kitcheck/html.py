@@ -132,9 +132,16 @@ def expand_grid(table: Tag) -> List[List[str]]:
     # ячейке шаговой таблицы «Логики») подмешивались в сетку внешней —
     # гейт полноты требовал их имена (storage_type, intc-035, 2026-08-14);
     # вложенная таблица остаётся текстом родительской ячейки
+    section = None
     for tr in table.find_all("tr"):
         if tr.find_parent("table") is not table:
             continue
+        # rowspan не выходит за свою группу строк (стандарт HTML: thead, tbody, tfoot): шапка с
+        # rowspan="2" из одной строки накрывала первую строку данных — шапка повторялась как данные,
+        # а сама строка съезжала вправо (2026-12-16)
+        if tr.parent is not section:
+            section = tr.parent
+            carry.clear()
         row: List[Optional[str]] = []
         col = 0
 
@@ -230,7 +237,9 @@ def _plain(v: str) -> str:
     Одиночная «*» НЕ трогается — в путях это wildcard-сегмент (ObjectBody/*)."""
     v = v.replace("**", "").replace("~~", "")
     v = re.sub(r"</?u>", "", v)
-    return re.sub(r"\*([^*\s][^*]*)\*", r"\1", v)
+    # «(*)» — сноска, не разметка: звёздочка перед «)» курсив не открывает, после «(» — не закрывает
+    # (2026-12-16: пара «(*» … «(*» съедала обе звёздочки, в тексте карточки оставалось «()»)
+    return re.sub(r"\*([^*\s)][^*]*)(?<!\()\*", r"\1", v)
 
 
 def parse_md_tables(md_text: str) -> List[Tuple[List[str], List[List[str]]]]:
@@ -259,20 +268,25 @@ def parse_md_tables(md_text: str) -> List[Tuple[List[str], List[List[str]]]]:
     return tables
 
 
-def _strip_markdown_links(v: str) -> str:
-    """Снять [text](url), в т.ч. когда text содержит внутренние «[…]»
-    (названия Confluence вида «[Файловый сервис] Клиент: …»).
+# Файл выгрузки в адресе ссылки: «….md» с необязательным якорем. Имя файла обрезано выгрузкой по
+# длине, и открытая в нём скобка осталась без пары («…ЕСК(редактирован.md)», 2026-12-16): «)» сразу
+# после такого имени закрывает адрес при любом балансе.
+_MD_TARGET_END_RE = re.compile(r"\.md(?:#[^\s()]*)?$")
+
+
+def link_spans(v: str) -> List[Tuple[int, int, str, str]]:
+    """Markdown-ссылки текста: [(начало, конец, название, адрес)]; название может содержать
+    внутренние «[…]» (названия Confluence вида «[Файловый сервис] Клиент: …»).
 
     Закрывающая скобка ищется БАЛАНСОМ, а не первым «](»: непарный «[»
     раньше по тексту (например кратность [1]) склеивал чужой текст в
     "текст ссылки" и валил сверку правильной карточки (инцидент
     intc-014, 2026-08-14 — агент из-за этого убирал ссылки)."""
-    out: List[str] = []
+    out: List[Tuple[int, int, str, str]] = []
     i = 0
     n = len(v)
     while i < n:
         if v[i] != "[":
-            out.append(v[i])
             i += 1
             continue
         depth = 0
@@ -305,7 +319,7 @@ def _strip_markdown_links(v: str) -> str:
                     pdepth += 1
                 elif v[k] == ")":
                     pdepth -= 1
-                    if pdepth == 0:
+                    if pdepth == 0 or _MD_TARGET_END_RE.search(v, j + 2, k):
                         url_end = k
                         break
                 k += 1
@@ -315,12 +329,21 @@ def _strip_markdown_links(v: str) -> str:
                     # кривой формат выгрузки «[КК_ВК\] Банк: …](url)»:
                     # ведущая «[» — текст тега, не разметка ссылки
                     label = "[" + label
-                out.append(label)
+                out.append((i, url_end + 1, label, v[j + 2:url_end]))
                 i = url_end + 1
                 continue
-        out.append(v[i])
         i += 1
-    return "".join(out)
+    return out
+
+
+def _strip_markdown_links(v: str) -> str:
+    """Снять [text](url) — остаётся название (границы ссылки — link_spans)."""
+    out: List[str] = []
+    pos = 0
+    for start, end, label, _url in link_spans(v):
+        out += [v[pos:start], label]
+        pos = end
+    return "".join(out) + v[pos:]
 
 
 # Закрытая пара тегов кода в значении — тот же литерал, что в обратных кавычках: один и тот же

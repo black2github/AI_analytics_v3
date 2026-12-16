@@ -301,6 +301,27 @@ def _bare_type_name(v: str) -> bool:
     return re.sub(r"[\d()\[\]]+$", "", vv).lower() in _TYPE_TOKENS
 
 
+_NUMBER_TITLE_RE = re.compile(r"№{1,2}(?:п[/.]п\.?)?|п/п")
+_ROW_NUMBER_RE = re.compile(r"\d+(?:\.\d+)*\.?")
+
+
+def is_number_column(title: str) -> bool:
+    """Колонка номера строки: «№», «№ п/п», «п/п» — шаблон модели данных её не переносит."""
+    return _NUMBER_TITLE_RE.fullmatch(re.sub(r"[\s*_]+", "", _title_key(title))) is not None
+
+
+def is_row_number(cell: str) -> bool:
+    """Значение — номер строки («3», «1.2») или пусто, а не код, который карточка обязана нести."""
+    v = re.sub(r"[\s*_]+", "", cell)
+    return not v or _ROW_NUMBER_RE.fullmatch(v) is not None
+
+
+def is_pair_column(title: str) -> bool:
+    """Заголовок называет и обязательность, и уникальность (порядок — любой)."""
+    k = _title_key(title)
+    return "обяз" in k and "уник" in k
+
+
 def _is_section_row(row: List[str]) -> bool:
     """Строка-раздел внутри таблицы («<td colspan=5>Реквизиты операции»):
     протяжка colspan повторяет одно значение на всю ширину сетки. Из СЕТКИ

@@ -284,7 +284,8 @@ def check_heavy_cells(card_text: str,
                       src_text: str,
                       passport_rows_ok: bool = False,
                       card_type: str = "",
-                      passport_rows: Optional[Dict[str, str]] = None) -> Tuple[List[str], bool]:
+                      passport_rows: Optional[Dict[str, str]] = None,
+                      lost_blocks=None) -> Tuple[List[str], bool]:
     """К-29: начало/середина содержимого тяжёлой ячейки не должны жить
     внутри одной |-строки карточки (пробы по трём смещениям — замена
     текста ссылки в одной из зон не прячет коллапс).
@@ -304,7 +305,12 @@ def check_heavy_cells(card_text: str,
     (card_type); в таблицах параметров и справочников (три колонки и больше) — ✗.
     passport_rows — строки двухколоночных таблиц карточек этих типов внутри группы сверки
     (`passport_row_keys`) → тип: строка законна и тогда, когда главная карточка группы —
-    другого типа (функция), а строка стоит в паспорте контракта той же группы."""
+    другого типа (функция), а строка стоит в паспорте контракта той же группы.
+
+    lost_blocks — ячейка → абзацы и пункты, которых нет в карточках модели данных группы
+    (card_model.lost_passport_blocks). Строка паспорта карточки типа `data-model` законна (шаблон
+    data-model.md: паспорт переносится таблицей) только вместе с полнотой: ненайденный абзац — ✗ с
+    его текстом (2026-12-16). Хватает одной пробы: остальные рвёт снятый тег сервиса."""
     heavy = heavy_source_cells(src_text)
     if not heavy:
         return [], True
@@ -327,6 +333,10 @@ def check_heavy_cells(card_text: str,
     passport = 0
     passport_sample = ""
     passport_types: set = set()
+    model_rows = 0
+    model_lost: List[str] = []
+    part_lost: List[str] = []
+    whole_outside = False
     for cell in heavy:
         plain = _norm_cell(re.sub(r"^[ \t]*[-+*] ", "",
                                   html_fragment_to_markdown(cell),
@@ -342,12 +352,29 @@ def check_heavy_cells(card_text: str,
             continue
         multi = [k for k, cnt in enumerate(in_rows) if cnt >= 2]
         own = passport_rows or {}
-        if multi and all(widths[k] == 2 and (passport_rows_ok or table_lines[k] in own)
+        in_model = [k for k, cnt in enumerate(in_rows)
+                    if cnt and widths[k] == 2 and own.get(table_lines[k]) == "data-model"]
+        # одна проба при содержимом вне таблиц — совпадение фрагмента, как у прочих типов (ниже)
+        if lost_blocks is not None and in_model and all(k in in_model for k in multi) \
+                and (multi or not any(p in flat_body for p in probes)):
+            model_rows += 1
+            model_lost += [b for b in lost_blocks(cell) if b not in model_lost]
+        elif multi and all(widths[k] == 2 and (passport_rows_ok or own.get(
+                table_lines[k], "data-model") != "data-model")
                          for k in multi):
             passport += 1
             passport_sample = hits[0]
             if not passport_rows_ok:
                 passport_types.add(own[table_lines[multi[0]]])
+        elif multi and lost_blocks is not None and not lost_blocks(cell, outside_tables=True):
+            # ячейка целиком разложена вне таблиц; в строке таблицы — упоминание той же страницы
+            # (длинное название накрывает две пробы), не расплющивание
+            single += 1
+            whole_outside = True
+            single_sample = hits[0]
+        elif multi and lost_blocks is not None and any(p in flat_body for p in probes):
+            # разложена по разделам, но не вся: называется недостающее, а не «расплющена»
+            part_lost += [b for b in lost_blocks(cell, outside_tables=True) if b not in part_lost]
         elif multi or not any(p in flat_body for p in probes):
             bad += 1
             sample = hits[0]
@@ -361,10 +388,22 @@ def check_heavy_cells(card_text: str,
         notes.append(f"i тяжёлая ячейка паспорта остаётся строкой двухколоночной таблицы: {passport} "
                      f"(фрагмент: …{passport_sample[:50]!r}…) — решение 2026-11-08, контур A шаблона "
                      f"contract-call{kind}")
+    if model_rows:
+        notes.append(f"i паспорт модели данных — строкой двухколоночной таблицы: тяжёлых ячеек {model_rows}, "
+                     + (f"не найдено абзацев и пунктов {len(model_lost)}" if model_lost
+                        else "все абзацы и пункты на месте"))
     if single:
         notes.append(f"i К-29: фрагмент тяжёлой ячейки источника в строке md-таблицы ×{single} "
-                     f"(фрагмент: …{single_sample[:50]!r}…) — одна проба из трёх, содержимое "
-                     "ячейки есть вне таблиц: совпадение, не расплющивание")
+                     f"(фрагмент: …{single_sample[:50]!r}…) — {'содержимое ячейки целиком' if whole_outside else 'одна проба из трёх, содержимое ячейки'} "
+                     "есть вне таблиц: совпадение, не расплющивание")
+    if model_lost:
+        notes.append(f"паспорт модели данных: в карточке нет абзацев и пунктов ячейки источника "
+                     f"×{len(model_lost)} ✗ НИЖЕ ПОРОГА")
+        notes += [f"      не найдено: {b[:160]!r}" for b in model_lost[:8]]
+    if part_lost:
+        notes.append("тяжёлая ячейка источника разложена по разделам карточки не целиком: нет абзацев и "
+                     f"пунктов ×{len(part_lost)} ✗ НИЖЕ ПОРОГА")
+        notes += [f"      не найдено: {b[:160]!r}" for b in part_lost[:8]]
     if bad:
         return (notes + [f"тяжёлая ячейка источника расплющена строкой md-таблицы "
                          f"×{bad} (фрагмент: …{sample[:50]!r}…) — содержимое "
@@ -372,7 +411,7 @@ def check_heavy_cells(card_text: str,
                          "эталону конвертера (--cell-to-md «<лейбл ячейки>»), не "
                          "строкой таблицы ✗ НИЖЕ ПОРОГА"],
                 False)
-    return notes, True
+    return notes, not model_lost and not part_lost
 
 
 # маркер контура в тексте пункта: «[O2+NEW]», «[КК_ВК]», «[ОНБ_2021]»

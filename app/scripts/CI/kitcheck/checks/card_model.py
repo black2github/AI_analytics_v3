@@ -1,0 +1,596 @@
+# app/scripts/CI/kitcheck/checks/card_model.py
+# Слой: миграция
+"""Сверка карточки модели данных со страницей источника в записи чистовика (2026-12-16).
+
+Шаблон `data-model.md` и нотация техбука (§2, §7) меняют запись, а не содержание: номер строки не
+переносится, «Обязательность / Уникальность» — две колонки, `<Атрибут>` пишется
+`ENT-NNN.«Атрибут»`, ссылка на страницу сущности — ссылкой на её карточку с ID. Здесь — сравнение,
+для которого обе записи равны, и сверка того, что равенство текста не показывает:
+
+- `ModelText.covers` — фрагмент источника есть в карточках в записи чистовика. `<X>` без сущности
+  равно `ENT-NNN.«X»`, названная сущность сверяется: ссылка источника, ведущая на страницу, равна
+  ссылке карточки, у которой эта страница стоит в `confluence_page_ids`; страница не принадлежит ни
+  одной карточке — равны названия без тега сервиса. `==` равно `=`. Имя атрибута — целиком.
+- `check_attribute_rows` — строка атрибута карточки находится по названию: обязательность и
+  уникальность равны частям составной ячейки источника, реквизит условия приписан той же сущности.
+- `lost_passport_blocks` — абзацы и пункты ячейки паспорта, которых нет среди элементов карточки.
+
+Слов источника и названий сервисов здесь нет: признаки — заголовок колонки, адрес страницы, форма
+записи."""
+import html as _html
+import os
+import re
+from pathlib import Path
+from typing import Callable, Dict, List, NamedTuple, Optional, Set, Tuple
+from urllib.parse import unquote
+
+from .. import fs as _fs
+from ..columns import _is_section_row, is_pair_column, is_row_number
+from ..html import (
+    BeautifulSoup, _BR_RE, _fm_head, _norm_cell, _title_key, cell_text, expand_grid,
+    find_top_tables, link_spans, parse_md_tables, protect_token_tags
+)
+from ..md import (
+    _HTML_TAG_BODY_RE, blank_code, frontmatter_split, strip_html_comments, table_cells
+)
+from .card_passport import _card_elements, _has_element, _point_key, _shown_block
+from .card_source import (
+    _COVER_EXAMPLE_RE, _COVER_SPLIT_RE, _cmp_text, _fold_homoglyphs, pair_tail, pair_value,
+    split_pair
+)
+
+# служебные знаки сравнения (частная область Юникода — в текстах не встречаются)
+_AO, _AC = "\ue001", "\ue002"                      # границы имени атрибута
+_LO, _LM, _LC = "\ue003", "\ue005", "\ue004"       # ссылка на карточку: ID, название, конец
+_PO, _PC, _FREE = "\ue010", "\ue011", "\ue012"     # метка ссылки источника; атрибут без сущности
+
+_ID = r"[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d+(?:\.\d+)*"
+_LABEL_ID_RE = re.compile(rf"^\s*({_ID})(?:\.?\s+(.*))?$", re.S)
+_BARE_REF_RE = re.compile(rf"(?<![\w-])({_ID})\s*\.\s*(?=«)")
+_QUOTED_NAME_RE = re.compile(r"«([^«»]*(?:«[^«»]*»[^«»]*)*)»")
+_ANGLE_RE = re.compile(r"\\?<(?![/!])([^<>\n]+?)\\?>")
+_TAG_RE = re.compile(r"\[[^\[\]]+\]")
+_QUOTES_RE = re.compile(r"[\"“”„«»]")
+_DASH_RE = re.compile(r"[–—−]")
+_PAGE_URL_RE = re.compile(r"(?:pageId=|/pages/)(\d+)")
+
+
+def _squash(text: str) -> str:
+    """Общая часть нормальной формы: разметка, регистр, тире, `==`, двойники и пробелы сняты."""
+    t = _DASH_RE.sub("-", _norm_cell(text))
+    return _fold_homoglyphs(t.replace("==", "=")).replace(" ", "")
+
+
+def _name(text: str) -> str:
+    """Имя атрибута или сущности: без кавычек внутри."""
+    return _squash(_QUOTES_RE.sub("", text))
+
+
+# ── адрес ссылки источника → карточка ──
+
+class Targets:
+    """Страница по адресу ссылки источника и ID карточек, у которых она в confluence_page_ids."""
+
+    def __init__(self, source_path: Optional[Path] = None,
+                 page_cards: Optional[Dict[str, Set[str]]] = None):
+        self.base = Path(source_path).parent if source_path is not None else None
+        self.page_cards = page_cards or {}
+        self._seen: Dict[str, Optional[str]] = {}
+
+    def page(self, href: str) -> Optional[str]:
+        if href not in self._seen:
+            self._seen[href] = self._page(href)
+        return self._seen[href]
+
+    def _page(self, href: str) -> Optional[str]:
+        m = _PAGE_URL_RE.search(href)
+        if m:
+            return m.group(1)
+        path = href.split("#", 1)[0].strip()
+        if self.base is None or not path.endswith(".md") or "://" in path:
+            return None
+        for variant in dict.fromkeys((path, unquote(path), re.sub(r"\\(\W)", r"\1", path))):
+            target = os.path.abspath(os.path.join(str(self.base), variant))
+            if os.name == "nt" and not target.startswith("\\\\?\\"):
+                target = "\\\\?\\" + target       # имена страниц длиннее предела пути Windows
+            try:
+                head = _fm_head(_fs.read_text(target, encoding="utf-8", errors="replace"))
+            except (OSError, ValueError):
+                continue
+            m = re.search(r"^confluence_page_id:\s*['\"]?(\d+)", head, re.M)
+            return m.group(1) if m else None
+        return None
+
+    def cards(self, href: str) -> Set[str]:
+        page = self.page(href)
+        return self.page_cards.get(page, set()) if page else set()
+
+
+# ── карточка в записи для сравнения ──
+
+@_fs.memoize()
+def _card_canon(text: str) -> str:
+    """Текст карточки: ссылки и `ENT-NNN.` — с ID карточки, имена в «…» и <…> — с границами."""
+    out: List[str] = []
+    for ln in text.splitlines():
+        pos, buf = 0, []
+        for start, end, label, _url in link_spans(ln):
+            m = _LABEL_ID_RE.match(label)
+            buf.append(ln[pos:start])
+            buf.append(f"{_LO}{m.group(1)}{_LM}{_QUOTES_RE.sub('', m.group(2) or '')}{_LC}"
+                       if m else label)
+            pos = end
+        s = "".join(buf) + ln[pos:]
+        s = _BARE_REF_RE.sub(lambda m: f"{_LO}{m.group(1)}{_LM}{_LC}.", s)
+        s = _QUOTED_NAME_RE.sub(
+            lambda m: _AO + _QUOTES_RE.sub("", m.group(1)) + _AC, s)
+        s = _ANGLE_RE.sub(
+            lambda m: m.group(0) if _HTML_TAG_BODY_RE.fullmatch(m.group(1))
+            else _AO + _QUOTES_RE.sub("", m.group(1)) + _AC, s)
+        out.append(_squash(_QUOTES_RE.sub("", s)))
+    return "\n".join(out)
+
+
+# ── источник: ячейка с метками ссылок и имён ──
+
+class _Link(NamedTuple):
+    cards: Set[str]
+    tag: str
+    name: str
+
+
+class _Marked:
+    """Ячейка источника с метками: ссылки пронумерованы, `<X>` — имя атрибута с границами."""
+
+    def __init__(self, cell: str, targets: Targets):
+        self.links: List[_Link] = []
+        self.shown: Dict[str, str] = {}      # имя атрибута в записи для сравнения → как в источнике
+        pos, buf = 0, []
+        for start, end, label, url in link_spans(cell):
+            label = label.replace("\\[", "[").replace("\\]", "]")
+            m = re.match(r"\s*((?:\[[^\[\]]+\]\s*)+)(?=\S)", label)
+            buf.append(cell[pos:start])
+            buf.append(f"{_PO}{len(self.links)}{_PC}")
+            self.links.append(_Link(
+                {c.upper() for c in targets.cards(url)},
+                _squash(m.group(1)) if m else "", _name(label[m.end():] if m else label)))
+            pos = end
+        self._raw_labels = [lb for _s, _e, lb, _u in link_spans(cell)]
+        text = _html.unescape("".join(buf) + cell[pos:])
+        # «ссылка <X>» и «ссылка. <X>» — реквизит названной сущности
+        text = re.sub(rf"{_PC}([\"“”»]?)\s*\.?\s*(?=\\?<)", lambda m: _PC + m.group(1) + ".", text)
+
+        def attr(m: "re.Match[str]") -> str:
+            if _HTML_TAG_BODY_RE.fullmatch(m.group(1)):
+                return m.group(0)
+            inner = re.sub(rf"{_PO}(\d+){_PC}", lambda k: self._raw_labels[int(k.group(1))],
+                           m.group(1))
+            head = text[:m.start()]
+            self.shown.setdefault(re.sub(r"\[[^\]]*\]", "", _name(inner)), inner.strip())
+            named = re.search(rf"{_PC}[\"“”»]?\.$", head) is not None
+            return ("" if named else _FREE) + _AO + _name(inner) + _AC
+        self.text = _ANGLE_RE.sub(attr, text)
+
+    def refs(self) -> List[Tuple[Optional[_Link], str]]:
+        """[(ссылка на сущность или None, имя атрибута)] реквизитов ячейки."""
+        out: List[Tuple[Optional[_Link], str]] = []
+        for m in re.finditer(rf"(?:{_PO}(\d+){_PC}[\"“”»]?\.|{_FREE}){_AO}([^{_AC}]*){_AC}", self.text):
+            out.append((self.links[int(m.group(1))] if m.group(1) is not None else None, m.group(2)))
+        return out
+
+    def pattern(self, piece: str) -> str:
+        """Шаблон поиска фрагмента в записи карточки."""
+        out: List[str] = []
+        i, tagged = 0, False
+        while i < len(piece):
+            ch = piece[i]
+            if ch == _PO:
+                j = piece.index(_PC, i)
+                ln = self.links[int(piece[i + 1:j])]
+                name = re.escape(ln.name)
+                tag = f"(?:{re.escape(ln.tag)})?" if ln.tag else ""
+                # название страницы карточка вправе взять в «…» (§7, имя вне ссылки)
+                out.append(f"[{_AO}{_AC}]?")
+                if ln.cards:
+                    ids = "|".join(re.escape(_squash(c)) for c in sorted(ln.cards))
+                    out.append(f"(?:{_LO}(?:{ids}){_LM}[^{_LC}]*{_LC}|(?<!{_LM}){tag}{name})")
+                else:
+                    out.append(f"(?:{_LO}[^{_LM}]*{_LM})?{tag}{name}{_LC}?")
+                out.append(f"[{_AO}{_AC}]?")
+                i = j + 1
+                continue
+            if ch == _FREE:
+                out.append(rf"(?:{_LO}[^{_LC}]*{_LC}\.)?")
+            elif ch == _AO:
+                j = piece.index(_AC, i)
+                name = piece[i + 1:j]
+                tag = "" if name.startswith("[") else r"(?:\[[^\]]*\])?"
+                # тег внутри имени («ID "[Тег] Сущность"») источник пишет не всегда
+                inner = re.escape(name) if "[" in name else _tags_allowed(name)
+                out.append(_AO + tag + inner + _AC)
+                i = j + 1
+                continue
+            elif ch == '"':
+                out.append(f"[{_AO}{_AC}]?")
+            elif ch == "[" and _TAG_RE.match(piece, i):
+                m = _TAG_RE.match(piece, i)
+                out.append(f"(?:{re.escape(m.group(0))}|{_LO}[^{_LM}]*{_LM})")
+                tagged = True
+                i = m.end()
+                continue
+            else:
+                if tagged and not ch.isalnum():
+                    out.append(f"{_LC}?")
+                out.append(re.escape(ch))
+            i += 1
+        if tagged:
+            out.append(f"{_LC}?")
+        return "".join(out)
+
+
+def _tags_allowed(name: str) -> str:
+    """Имя, внутри которого карточка вправе дописать тег сервиса перед словом: тег ставится
+    только один и только там, где начинается слово (граница слова в слитной записи не видна —
+    допускается любое место, но сам текст имени обязан совпасть целиком)."""
+    tag = rf"(?:\[[^\]{_AO}{_AC}]*\])?"
+    return "".join((tag if k else "") + re.escape(c) for k, c in enumerate(name))
+
+
+def _pieces(marked_chunk: str) -> List[str]:
+    """Фрагменты ячейки между <br> по границам предложений и «:» — нарезка та же, что у сторожа
+    полноты ячеек; хвост-пример отрезан, слишком короткое не сверяется."""
+    t = _DASH_RE.sub("-", _norm_cell(re.sub(r"[“”„«»]", '"', marked_chunk)))
+    t = _COVER_EXAMPLE_RE.sub("", t)
+    out = []
+    for part in _COVER_SPLIT_RE.split(t):
+        part = _fold_homoglyphs(part.replace("==", "=")).replace(" ", "").strip('.,;:-')
+        if part:
+            out.append(part)
+    return out
+
+
+def _has_notation(raw: str) -> bool:
+    return ("=" in raw or bool(link_spans(raw))
+            or any(not _HTML_TAG_BODY_RE.fullmatch(m.group(1)) for m in _ANGLE_RE.finditer(raw)))
+
+
+class ModelText:
+    """Карточки модели данных в записи для сравнения и адреса ссылок источника."""
+
+    def __init__(self, texts: List[str], targets: Targets):
+        self.targets = targets
+        self._canon = "\n".join(_card_canon(strip_html_comments(t)) for t in texts)
+        self._hits: Dict[str, bool] = {}
+
+    def _found(self, pattern: str) -> bool:
+        if pattern not in self._hits:
+            self._hits[pattern] = re.search(pattern, self._canon) is not None
+        return self._hits[pattern]
+
+    def covers(self, raw: str) -> bool:
+        """Все фрагменты текста источника (ячейка или её часть между <br>) есть в карточках. Текст
+        без ссылки, `<X>` и сравнения чистовик записывает так же — для него второй записи нет."""
+        return _has_notation(raw) and not self.lost(raw)
+
+    def lost(self, raw: str) -> List[str]:
+        return [p for chunk in _BR_RE.split(raw) for p in self._lost_in(chunk)]
+
+    def _lost_in(self, chunk: str) -> List[str]:
+        mk = _Marked(chunk, self.targets)
+        return [p for p in _pieces(mk.text) if not self._found(mk.pattern(p))]
+
+
+# ── строки атрибутов ──
+
+class AttrRow(NamedTuple):
+    name: str                     # ключ названия
+    title: str                    # название как записано
+    pair: Tuple[Optional[str], Optional[str]]   # обязательность, уникальность карточки
+    line: str                     # строка карточки в записи для сравнения
+    raw: str                      # строка карточки как записана
+    phys: str = ""                # ключ физического имени — если источник назвал атрибут им
+
+
+def _name_columns(hdr: List[str]) -> List[int]:
+    """Колонки названия атрибута; колонок бывает несколько (русское и техническое название,
+    название под объединённой шапкой с подномером)."""
+    return [i for i, k in enumerate(_title_key(h) for h in hdr)
+            if any(w in k for w in ("атрибут", "наимен", "назван", "поле"))
+            and "бд" not in k and not is_pair_column(hdr[i])]
+
+
+def _row_names(hdr: List[str], row: List[str]) -> List[str]:
+    """Названия атрибута в строке источника — без подномеров («5.1») и повторов."""
+    return list(dict.fromkeys(row[i] for i in _name_columns(hdr)
+                              if i < len(row) and not is_row_number(row[i])))
+
+
+def attr_keys(title: str) -> List[str]:
+    """Ключи названия атрибута: как записано, первая строка, без тегов сервиса."""
+    first = _BR_RE.split(title)[0]
+    return list(dict.fromkeys((_attr_key(title), _attr_key(first), _bare_key(_attr_key(first)))))
+
+
+def _attr_key(title: str) -> str:
+    t = _CARD_ID_IN_LINK_RE.sub("[", title)
+    return re.sub(r"[\"'“”„«»]", "", _cmp_text(t))
+
+
+_CARD_ID_IN_LINK_RE = re.compile(rf"\[{_ID}\.?\s+")
+
+
+def _bare_key(key: str) -> str:
+    """Название без тегов сервиса — второй заход, если полное не нашлось."""
+    return re.sub(r"\s+", " ", re.sub(r"\[[^\[\]]*\]", " ", key)).strip()
+
+
+@_fs.memoize(copy=list)
+def card_attr_rows(text: str) -> List[AttrRow]:
+    """Строки таблиц атрибутов карточки: таблица с колонкой названия и колонкой обязательности."""
+    out: List[AttrRow] = []
+    for hdr, rows in parse_md_tables(strip_html_comments(text)):
+        cols = _name_columns(hdr)
+        n = cols[0] if cols else None
+        keys = [_title_key(h) for h in hdr]
+        phys = next((i for i, k in enumerate(keys) if "физ" in k), None)
+        both = next((i for i, h in enumerate(hdr) if is_pair_column(h)), None)
+        obl = next((i for i, k in enumerate(keys) if "обяз" in k and i != both), None)
+        uni = next((i for i, k in enumerate(keys) if "уник" in k and i != both), None)
+        if n is None or (obl is None and both is None):
+            continue
+        for r in rows:
+            if n >= len(r) or not r[n].strip():
+                continue
+            if both is not None:
+                pair = split_pair(hdr[both], r[both]) if both < len(r) else None
+                pair = pair or (None, None)
+            else:
+                pair = tuple(pair_value(r[i]) if i is not None and i < len(r) else None
+                             for i in (obl, uni))
+            out.append(AttrRow(_attr_key(r[n]), r[n].strip(), pair, _card_canon(" | ".join(r)),
+                               " | ".join(r), _attr_key(r[phys]) if phys is not None and phys < len(r) else ""))
+    return out
+
+
+def _source_attr_tables(source_text: str) -> List[Tuple[List[str], List[List[str]]]]:
+    out = [(h, r) for h, r in parse_md_tables(source_text)]
+    for t in find_top_tables(source_text):
+        grid = expand_grid(t)
+        if len(grid) > 1:
+            out.append((grid[0], grid[1:]))
+    return [(h, r) for h, r in out if _name_columns(h)]
+
+
+_CARD_REF_RE = re.compile(rf"(?:{_LO}([^{_LM}]*){_LM}[^{_LC}]*{_LC}\.)?{_AO}([^{_AC}]*){_AC}")
+
+
+def _foreign_refs(row: List[str], card: AttrRow, targets: Targets, own_ids: Set[str],
+                  own_names: Set[str], has_attr: Callable[[str, str], bool]) -> List[str]:
+    """Реквизиты строки источника, которые карточка в той же строке приписала другой сущности или
+    заменила другими: верная фраза в соседней строке ошибку этой строки не закрывает."""
+    card_refs: Dict[str, List[str]] = {}
+    for m in _CARD_REF_RE.finditer(card.line):
+        card_refs.setdefault(re.sub(r"\[[^\]]*\]", "", m.group(2)), []).append(m.group(1) or "")
+    plain_line = re.sub(rf"[{_AO}{_AC}{_LO}{_LM}{_LC}]", "", card.line)
+    if not card_refs:
+        return []
+    marked = [_Marked(c, targets) for c in row]
+    src_text = re.sub(rf"[{_AO}{_AC}]", "", "".join(_squash(_QUOTES_RE.sub("", mk.text)) for mk in marked))
+    shown = {re.sub(r"\[[^\]]*\]", "", _name(m.group(1))): m.group(1)
+             for m in _QUOTED_NAME_RE.finditer(card.raw)}
+    added = [a for a, ids in card_refs.items() if any(ids) and a not in src_text]
+    near = {_squash(c) for mk in marked for ln in mk.links for c in ln.cards}
+    out: List[str] = []
+    for mk in marked:
+        for link, attr in mk.refs():
+            attr = re.sub(r"\[[^\]]*\]", "", attr)
+            ids = card_refs.get(attr)
+            if not ids and added and attr not in plain_line:
+                out.append(f"реквизита «{mk.shown.get(attr, attr)}» в строке карточки нет, вместо него "
+                           f"«{shown.get(added[0], added[0])}»")
+                continue
+            if not ids or "" in ids:
+                continue              # имени в строке нет или оно без сущности — судит полнота
+            if link is not None and link.cards:
+                good = {_squash(c) for c in link.cards}
+            elif link is not None:
+                continue              # страница не принадлежит карточкам комплекта
+            else:
+                good = own_ids | near
+                if attr not in own_names:
+                    good |= {i for i in ids if has_attr(i, attr)}
+            if not good & set(ids):
+                where = (", в источнике — " + "/".join(sorted(link.cards))
+                         if link is not None and link.cards else "")
+                out.append(f"реквизит «{mk.shown.get(attr, attr)}» приписан {ids[0].upper()}{where}")
+    return out
+
+
+class RowsResult(NamedTuple):
+    report: List[str]
+    ok: bool
+
+
+def check_attribute_rows(source_text: str, cards: List[Tuple[str, str]], targets: Targets,
+                         catalogue: List[Tuple[str, str]],
+                         corrected=None) -> RowsResult:
+    """Строки атрибутов источника против строк карточки, найденных по названию.
+
+    cards — [(ID, текст)] карточек группы, catalogue — [(ID, текст)] каталога модели данных,
+    corrected — card_deviation.Corrections: расхождение в строке атрибута, названного заметкой об
+    исправлении, — предупреждение."""
+    rows: List[AttrRow] = [r for _i, t in cards for r in card_attr_rows(t)]
+    by_key: Dict[str, List[AttrRow]] = {}
+    for r in rows:
+        by_key.setdefault(r.name, []).append(r)
+        if _bare_key(r.name) != r.name:
+            by_key.setdefault(_bare_key(r.name), []).append(r)
+    for r in rows:
+        if len(r.phys) > 1 and r.phys not in by_key:
+            by_key[r.phys] = [r]
+    names_of = {_squash(i): {_name(re.sub(r"\[[^\[\]]*\]", "", r.title)) for r in card_attr_rows(t)}
+                for i, t in catalogue if i}
+    own_ids = {_squash(i) for i, _t in cards if i}
+    own_names = set().union(*(names_of.get(i, set()) for i in own_ids)) if own_ids else set()
+
+    def has_attr(card_id: str, attr: str) -> bool:
+        return attr in names_of.get(card_id, set())
+
+    used: Dict[str, int] = {}
+    bad: List[str] = []
+    foreign: List[str] = []
+    fixed: List[str] = []
+    absent: List[str] = []
+    unread: List[str] = []
+    checked = 0
+    explained: List[str] = []
+    group_text = "".join(_plain_chars(t) for _i, t in cards)
+    for hdr, src_rows in _source_attr_tables(source_text):
+        pair_col = next((i for i, h in enumerate(hdr) if is_pair_column(h)), None)
+        if pair_col is None:
+            continue
+        for r in src_rows:
+            names = [x for x in _row_names(hdr, r) if _norm_cell(x)]
+            if not names or _is_section_row(r) \
+                    or [_title_key(c) for c in r] == [_title_key(h) for h in hdr]:
+                continue
+            key, named = next(((k, x) for x in names for k in attr_keys(x) if k in by_key),
+                              (None, names[0]))
+            title = _BR_RE.split(named)[0]
+            cell = r[pair_col] if pair_col < len(r) else ""
+            want = split_pair(hdr[pair_col], cell)
+            shown = _shown_name(title)
+            if key is None:
+                if want is not None:
+                    absent.append(shown)
+                continue
+            found = by_key[key]
+            k = used.get(key, 0)
+            used[key] = k + 1
+            row = found[min(k, len(found) - 1)]
+            note = corrected.of(title) if corrected is not None else None
+            if want is None:
+                if cell.strip():
+                    unread.append(f"{shown}: {cell.strip()[:40]!r}")
+            else:
+                checked += 1
+                # пояснение к значениям («Да / Да (код + наименование)» — составной ключ): стоит в
+                # карточке — значение колонки вправе отличаться, смысл несёт пояснение
+                tail = pair_tail(cell)
+                if tail and _plain_chars(tail) not in group_text:
+                    text = f"пояснение «{_norm_cell(tail)}» не найдено"
+                    if note is not None:
+                        fixed.append(note.warning(text))
+                    else:
+                        bad.append(f"«{shown}»: {text}")
+                for label, src_v, card_v in zip(("обязательность", "уникальность"), want, row.pair):
+                    if card_v is not None and _fold_homoglyphs(card_v) == _fold_homoglyphs(src_v):
+                        continue
+                    if tail and _plain_chars(tail) in group_text:
+                        explained.append(f"{shown} — {label}")
+                        continue
+                    text = (f"«{shown}»: {label} в источнике «{src_v}», в карточке "
+                            + ("— нет колонки" if card_v is None else f"«{card_v}»"))
+                    if note is not None:
+                        fixed.append(note.warning(f"{label} — {src_v}"))
+                    else:
+                        bad.append(text)
+            for text in _foreign_refs(r, row, targets, own_ids, own_names, has_attr):
+                if note is not None:
+                    fixed.append(note.warning(text))
+                else:
+                    foreign.append(f"строка «{shown}»: {text}")
+    report: List[str] = list(fixed)
+    if bad:
+        report.append(f"обязательность и уникальность атрибутов расходятся с источником ×{len(bad)} "
+                      f"(сверено {checked}) ✗ НИЖЕ ПОРОГА")
+        report += [f"      {t}" for t in bad[:12]]
+    elif checked:
+        report.append(f"i обязательность и уникальность атрибутов: сверено {checked}, расхождений нет")
+    if foreign:
+        report.append(f"реквизиты в строках атрибутов расходятся с источником ×{len(foreign)} — другая "
+                      "сущность или другой реквизит ✗ НИЖЕ ПОРОГА")
+        report += [f"      {t}" for t in foreign[:12]]
+    if explained:
+        report.append(f"i обязательность и уникальность с пояснением в источнике, пояснение есть в "
+                      f"карточке ×{len(explained)} ({'; '.join(explained[:4])})")
+    if absent:
+        report.append(f"i обязательность и уникальность не сверены: атрибут не найден по названию "
+                      f"×{len(absent)} ({'; '.join(absent[:5])})")
+    if unread:
+        report.append(f"i обязательность и уникальность не разобраны в ячейке источника ×{len(unread)} "
+                      f"({'; '.join(unread[:3])})")
+    return RowsResult(report, not bad and not foreign)
+
+
+def _plain_chars(text: str) -> str:
+    """Только буквы и цифры — сверка пояснения: скобки, пробелы и кавычки не в счёт."""
+    return re.sub(r"[\W_]+", "", _fold_homoglyphs(_norm_cell(text)))
+
+
+def _shown_name(title: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"\*\*", "", "".join(
+        title[p:s] + lb for p, s, lb in _with_labels(title)))).strip()[:80]
+
+
+def _with_labels(title: str) -> List[Tuple[int, int, str]]:
+    out, pos = [], 0
+    for s, e, lb, _u in link_spans(title):
+        out.append((pos, s, lb))
+        pos = e
+    return out + [(pos, len(title), "")]
+
+
+# ── ячейка паспорта ──
+
+def lost_passport_blocks(cell_html: str, texts: List[str], targets: Targets,
+                         outside_tables: bool = False) -> List[str]:
+    """Абзацы и пункты ячейки источника, которых нет среди целых элементов карточек группы
+    (пункты, абзацы, ячейки таблиц и их части между <br>). Запись чистовика равна источнику.
+    outside_tables — строки таблиц карточки не в счёт."""
+    if outside_tables:
+        texts = ["\n".join(ln for ln in t.splitlines() if not ln.lstrip().startswith("|"))
+                 for t in texts]
+    soup = BeautifulSoup(protect_token_tags(cell_html), "html.parser")
+    elements: set = set()
+    canon: Set[str] = set()
+    for t in texts:
+        elements |= _card_elements(t)
+        canon |= _canon_elements(t)
+    lost: List[str] = []
+    for block in _BR_RE.split(cell_text(soup)):
+        block = re.sub(r"^(?:&nbsp;)+", "", block)
+        key = _point_key(block)
+        if not key[1] or _has_element(key, elements):
+            continue
+        mk = _Marked(block, targets)
+        t = _DASH_RE.sub("-", _norm_cell(re.sub(r"[“”„«»]", '"', mk.text)))
+        piece = _fold_homoglyphs(t.replace("==", "=")).replace(" ", "").strip('.,;:-"')
+        if not piece:
+            continue
+        pat = re.compile(mk.pattern(piece))
+        if any(pat.fullmatch(e) for e in canon):
+            continue
+        lost.append(_shown_block(_norm_labels(block)))
+    return lost
+
+
+def _norm_labels(block: str) -> str:
+    return "".join(block[p:s] + lb for p, s, lb in _with_labels(block))
+
+
+@_fs.memoize(copy=set)
+def _canon_elements(text: str) -> Set[str]:
+    """Целые элементы карточки в записи для сравнения: абзацы, пункты, ячейки и их части."""
+    out: Set[str] = set()
+    body = blank_code(strip_html_comments(frontmatter_split(text)[1]), inline=False)
+    for ln in body.splitlines():
+        s = ln.strip()
+        if not s or s.startswith("#"):
+            continue
+        for part in (table_cells(s) if s.startswith("|") else [re.sub(r"^(?:>\s*)*(?:[-+*]|\d+[.)])\s+", "", s)]):
+            for piece in [part] + _BR_RE.split(part):
+                v = _card_canon(piece).strip(".,;:-")
+                if v:
+                    out.add(v)
+    return out
