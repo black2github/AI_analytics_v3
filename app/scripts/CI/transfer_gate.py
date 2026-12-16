@@ -1225,6 +1225,16 @@ def check_matrix_sync(gate: Gate, staged: Path, docs: Path, role: KitRole,
         if not hard and not mention:
             gate.add("✓", "TECH-025", f"«{reg.title}» совпадает с документами",
                      check="матрица: реестр ID")
+    for key, code in (("registry", "TECH-025"), ("fun", "TECH-018"), ("proc", "TECH-018"),
+                      ("sources", "TECH-018")):
+        # строка, которую пересборка не узнала, — ⚠: она остаётся в таблице, верна ли она, решает
+        # человек (17.12.2026)
+        rows = ms.unread_rows(by_key[key], kit) if key in by_key and not block else []
+        if rows:
+            gate.add("⚠", code, f"«{by_key[key].title}»: {ms.UNREAD} ×{len(rows)}: "
+                     + "; ".join(rows[:6]) + ("…" if len(rows) > 6 else "")
+                     + " — --write переносит их как есть",
+                     check="матрица: нераспознанные строки", items=(by_key[key].title, rows))
     for key, types, cols in (("fun", {"function"}, ms.FUN_COLS),
                              ("proc", {"process"}, ms.PROC_COLS)):
         sec = by_key.get(key)

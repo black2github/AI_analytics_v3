@@ -89,6 +89,12 @@
   страница; ID в матрице, определённый внутри документа этой страницы, —
   законное уточнение и сохраняется.
 
+Строка выводимой таблицы, которую пересборка не узнала, не пропадает (17.12.2026): ID не распознан
+(«ТР-07», произвольный текст), в первой ячейке рядом с узнанным стоит ID или страница, которых нет в
+документах, страница источника без артефакта и без «Основания», повтор ручной строки или страницы с
+другим содержанием. Такая строка переносится как есть, после той же соседней строки, а `--check` и
+`--write` называют её ⚠. Строки, которые пересборка снимает, `--write` называет поимённо.
+
 Срез матрицы (12.12.2026): матрица большого комплекта — сотни строк, агент режима изменения
 читает только строки своих карточек. `--rows <ID>[,<ID>…]` печатает для каждого раздела, где
 нашлась строка: заголовок раздела (и подраздела `###`, если таблица под ним), шапку таблицы и
@@ -676,6 +682,86 @@ def _first_id(cell: str, doc_ids: Optional[Set[str]] = None) -> str:
     return bare if doc_ids and bare in doc_ids else ""
 
 
+def _page_ids(cell: str) -> List[str]:
+    return list(dict.fromkeys(re.findall(r"\b(\d{6,})\b", cell)))
+
+
+def row_key(cell: str, own: Set[str]) -> str:
+    """ID строки таблицы по первой ячейке; "" — не распознан. own — ID выводимых строк. ID не в
+    начале ячейки («ТР-07, заменяет BR-03») строку не определяет; узнанный ID, рядом с которым стоит
+    ID без документа («BR-01, BR-99»), — тоже: пересборка потеряла бы второй."""
+    c = re.sub(r"\]\([^)]*\)", "]", cell)
+    bare = c.strip().strip("[]`* ")
+    if bare in own:
+        return bare
+    i = _first_id(cell)
+    if not i or re.search(r"\w", c[:c.index(i)]):
+        return ""
+    return "" if i in own and cell_ids(c) - own - {i} else i
+
+
+def section_own(sec: Section, kit: Kit) -> Set[str]:
+    """ID (страницы), строки которых пересборка раздела выводит из документов."""
+    return (set(kit.derived_registry()) if sec.key == "registry" else set(kit.pages)
+            if sec.key == "sources" else kit.rows_of_type({"function" if sec.key == "fun" else
+                                                           "process"}))
+
+
+def read_rows(sec: Section, kit: Kit, rows: List[List[str]]) -> List[Tuple[str, str]]:
+    """Как пересборка читает строки таблицы: [(ключ, судьба)] по порядку rows. Судьба: "" — узнана;
+    «как есть» — не узнана, переносится без изменений; «повтор» — второй раз та же строка,
+    снимается; «пусто» — одни прочерки, заглушка пустой таблицы: переносить нечего. Одна функция на сверку и запись: сверка называет ровно то, что перенесёт запись."""
+    own = section_own(sec, kit)
+    first: Dict[str, List[str]] = {}
+    out: List[Tuple[str, str]] = []
+    for r in rows:
+        if sec.key != "sources":
+            k = row_key(r[0], own) if r else ""
+            # повтор ручной строки (снятые и плановые ID) выводить не из чего
+            extra = k not in own and sec.key == "registry"
+        else:
+            pids = _page_ids(r[0]) if r else []
+            reason = " ".join(r[2:]).strip() not in ("", "—", "-")
+            k = pids[0] if pids else ""
+            if len(pids) > 1 and (reason or set(pids) - own) or k and k not in own and not (
+                    reason or len(r) > 1 and cell_ids(r[1])):
+                k = ""
+            extra = reason
+        if all(c.strip() in ("", "—", "-") for c in r):
+            out.append(("", EMPTY))
+        elif not k:
+            out.append(("", AS_IS))
+        elif k not in first:
+            first[k] = r
+            out.append((k, ""))
+        else:
+            out.append((k, AS_IS if extra and r != first[k] else REPEAT))
+    return out
+
+
+AS_IS, REPEAT, EMPTY = "как есть", "повтор", "пусто"
+# начало строки ⚠ о неузнанных строках: самопроверка и гейт отличают её от расхождения
+UNREAD = "строки, которые пересборка не распознала"
+
+
+def unread_rows(sec: Section, kit: Kit) -> List[str]:
+    """Первые ячейки строк раздела, которые --write переносит как есть."""
+    return [_cell_quote(r[0]) or "пустая первая ячейка"
+            for r, (_k, fate) in zip(sec.rows, read_rows(sec, kit, sec.rows)) if fate == AS_IS]
+
+
+def unread_line(sec: Section, kit: Kit) -> List[str]:
+    """Строка ⚠ о неузнанных строках раздела либо пусто."""
+    lines: List[str] = []
+    _emit(lines, f"«{sec.title}»: {UNREAD}, --write переносит как есть", unread_rows(sec, kit), 12)
+    return ["⚠ " + ln.strip() for ln in lines]
+
+
+def known_rows(sec: Section, kit: Kit) -> List[List[str]]:
+    """Строки раздела, которые пересборка узнала."""
+    return [r for r, (k, fate) in zip(sec.rows, read_rows(sec, kit, sec.rows)) if k and fate != AS_IS]
+
+
 def _file_cell(cell: str) -> str:
     m = re.search(r"\]\(([^)]+)\)", cell) or re.search(r"`([^`]+)`", cell)
     v = (m.group(1) if m else cell).strip()
@@ -711,10 +797,9 @@ def registry_findings(sec: Section, kit: Kit) -> List[Tuple[str, List[str]]]:
     """Расхождения «Реестра ID» с документами: [(вид, перечень)] — непустые, в порядке отчёта."""
     fcol = sec.col(r"файл", len(sec.header) - 1 if sec.header else 2)
     have: Dict[str, List[str]] = {}
-    for r in sec.rows:
-        i = _first_id(r[0], set(kit.fm)) if r else ""
-        if i:
-            have.setdefault(i, r)
+    for r, (i, fate) in zip(sec.rows, read_rows(sec, kit, sec.rows)):
+        if fate == "":
+            have[i] = r
     derived = kit.derived_registry()
     missing = sorted(i for i in derived if i not in have)
     reused, stale, mention, wrong_file, service = [], [], [], [], []
@@ -756,9 +841,8 @@ def check_coverage(sec: Section, kit: Kit, row_types: Set[str], cols: List[str],
     missing_cells, only_matrix, misplaced, foreign_rows = [], [], [], []
     unknown, nocol, own_listed = [], [], []
     all_prefixes = set().union(*(COL_PREFIXES[c] for c in cols))
-    for r in sec.rows:
-        rid = _first_id(r[0]) if r else ""
-        if not rid:
+    for r, (rid, fate) in zip(sec.rows, read_rows(sec, kit, sec.rows)):
+        if not rid or fate == AS_IS:
             continue
         seen.add(rid)
         if rid not in want_rows:
@@ -811,7 +895,7 @@ def check_coverage(sec: Section, kit: Kit, row_types: Set[str], cols: List[str],
     _emit(lines, "у префикса ID нет колонки в шаблоне (--write не работает, пока перечень "
                  "не пуст)", nocol, 8)
     _emit(lines, TEXT_CELLS_HINT + " (--write не работает, пока перечень не пуст)",
-          coverage_text_cells(sec, cols), 8)
+          coverage_text_cells(sec, cols, kit), 8)
     return lines, only_matrix + unknown + nocol
 
 
@@ -819,14 +903,13 @@ TEXT_CELLS_HINT = ("текст без ID в выводимой ячейке — 
                    "(«Долги по ссылкам», приложение) или снимите")
 
 
-def coverage_text_cells(sec: Section, cols: List[str]) -> List[str]:
+def coverage_text_cells(sec: Section, cols: List[str], kit: Kit) -> List[str]:
     """Ячейки выводимых колонок покрытия со свободным текстом: «<строка> /
     <колонка>: «<текст>»». «Название» и прочие колонки не проверяются."""
     colmap = [column_key(h) for h in sec.header]
     out = []
-    for r in sec.rows:
-        rid = _first_id(r[0]) if r else ""
-        if not rid:
+    for r, (rid, fate) in zip(sec.rows, read_rows(sec, kit, sec.rows)):
+        if not rid or fate == AS_IS:
             continue
         for n, cell in enumerate(r[1:], 1):
             ck = colmap[n] if n < len(colmap) else "other"
@@ -835,14 +918,14 @@ def coverage_text_cells(sec: Section, cols: List[str]) -> List[str]:
     return out
 
 
-def sources_text_cells(sec: Section) -> List[str]:
+def sources_text_cells(sec: Section, kit: Kit) -> List[str]:
     """Ячейки «Целевые артефакты» источников со свободным текстом; «Основание» —
     ручная колонка, не проверяется."""
     if not any(re.search(r"целев|артефакт", h, re.I) for h in sec.header):
         return []
     tcol = sec.col(r"целев|артефакт", 1)
     out = []
-    for r in sec.rows:
+    for r in known_rows(sec, kit):
         m = re.search(r"\b(\d{6,})\b", r[0]) if r else None
         if m and tcol < len(r) and cell_text_residue(r[tcol]):
             out.append(f"{m.group(1)} / {sec.header[tcol]}: «{_cell_quote(r[tcol])}»")
@@ -854,7 +937,7 @@ def sources_only_matrix(sec: Section, kit: Kit) -> List[str]:
     только в матрице) и не найденные в нём (снятые, опечатки) — блокеры записи."""
     tcol = sec.col(r"целев|артефакт", 1)
     out = []
-    for r in sec.rows:
+    for r in known_rows(sec, kit):
         m = re.search(r"\b(\d{6,})\b", r[0]) if r else None
         if m and tcol < len(r):
             extra = {i for i in cell_ids(r[tcol]) - kit.pages.get(m.group(1), set())
@@ -868,7 +951,7 @@ def check_sources(sec: Section, kit: Kit) -> List[str]:
         return ["   колонки не по шаблону — сверка содержимого пропущена"]
     tcol = sec.col(r"целев|артефакт", 1)
     have: Dict[str, Set[str]] = {}
-    for r in sec.rows:
+    for r in known_rows(sec, kit):
         m = re.search(r"\b(\d{6,})\b", r[0]) if r else None
         if m and tcol < len(r):
             have.setdefault(m.group(1), set()).update(cell_ids(r[tcol]))
@@ -886,7 +969,7 @@ def check_sources(sec: Section, kit: Kit) -> List[str]:
                  "или ID нет в комплекте (--write не работает, пока перечень не пуст)",
           sources_only_matrix(sec, kit), 8)
     _emit(lines, TEXT_CELLS_HINT + " (--write не работает, пока перечень не пуст)",
-          sources_text_cells(sec), 8)
+          sources_text_cells(sec, kit), 8)
     return lines
 
 
@@ -940,6 +1023,8 @@ def check(docs: Path, matrix: Optional[Path] = None,
             report.append(f"{mark} «{s.title}» расходится с документами:" if mark == "⚠"
                           else f"i «{s.title}»:")
             report.extend(lines)
+        if not blocking_structure(sections):      # иначе --write отказывает — терять нечего
+            report.extend(unread_line(s, kit))
     warn = any(ln.startswith("⚠") for ln in report)
     if not warn:
         report.append("✓ выводимые разделы матрицы совпадают с документами")
@@ -998,39 +1083,63 @@ def _norm_title(x: str) -> str:
     return re.sub(r"\s+", " ", x.replace("\\|", "|")).strip().lower().replace("ё", "е")
 
 
-def _old_rows(sec: Section, lines: List[str],
-              doc_ids: Optional[Set[str]] = None) -> Dict[str, List[str]]:
-    t0, t1 = sec.tables[0]
-    out: Dict[str, List[str]] = {}
-    for ln in lines[t0 + 2:t1]:
-        cells = _split_row(ln)
-        i = _first_id(cells[0], doc_ids) if cells else ""
-        if i:
-            out.setdefault(i, cells)
-    return out
+class OldRows:
+    """Строки нынешней таблицы раздела глазами пересборки (read_rows): cells — узнанные строки по
+    ключу, raw — они же текстом."""
+
+    def __init__(self, sec: Section, lines: List[str], kit: Kit):
+        t0, t1 = sec.tables[0]
+        self.text: List[str] = []
+        rows: List[List[str]] = []
+        for ln in lines[t0 + 1:t1]:
+            r = _split_row(ln)
+            # шапка, повторённая внутри таблицы, разделитель и пустая строка — не данные
+            if r != sec.header and not all(re.fullmatch(r":?-{2,}:?", c) for c in r if c):
+                rows.append(r)
+                self.text.append(ln.rstrip())
+        self.read = read_rows(sec, kit, rows)
+        self.cells = {k: r for r, (k, fate) in zip(rows, self.read) if fate == ""}
+        self.raw = {k: t for t, (k, fate) in zip(self.text, self.read) if fate == ""}
+
+    def merge(self, new: List[Tuple[str, str]]) -> Tuple[List[str], List[str]]:
+        """(строки новой таблицы, снятые строки поимённо). new — [(ключ, строка)] по порядку;
+        неузнанная строка встаёт после той, за которой стояла."""
+        order: List[object] = [k for k, _t in new]
+        text: Dict[object, str] = dict(new)
+        gone: List[str] = []
+        prev: object = None
+        for n, (k, fate) in enumerate(self.read):
+            if fate == AS_IS:
+                order.insert(order.index(prev) + 1 if prev is not None else 0, n)
+                text[n] = self.text[n]
+                prev = n
+            elif fate == EMPTY:
+                continue
+            elif fate == REPEAT or k not in text:
+                gone.append(k + (" (повтор)" if fate == REPEAT else ""))
+            else:
+                prev = k
+        return [text[k] for k in order], gone
 
 
-def build_registry(sec: Section, lines: List[str], kit: Kit) -> List[str]:
+def build_registry(sec: Section, lines: List[str], kit: Kit) -> Tuple[List[str], List[str]]:
+    """(таблица, снятые строки)."""
     derived = kit.derived_registry()
     ext = registry_ext(sec)
     ncols = len(SECTION_COLS["registry"]) + (1 if ext else 0)
+    was = OldRows(sec, lines, kit)
+    old = was.cells
     manual: Dict[str, str] = {}
     old_name: Dict[str, str] = {}
-    t0, t1 = sec.tables[0]
-    doc_ids = set(kit.fm)
-    for ln in lines[t0 + 2:t1]:
-        cells = _split_row(ln)
-        i = _first_id(cells[0], doc_ids) if cells else ""
-        if i and len(cells) > 1:
-            old_name[i] = cells[1]
-        if i and i not in derived and _file_cell(cells[min(2, len(cells) - 1)]
-                                                 if ext else cells[-1]) in ("—", "-", ""):
-            manual[i] = ln.rstrip()
+    for i, r in old.items():
+        if len(r) > 1:
+            old_name[i] = r[1]
+        if i not in derived and _file_cell(r[min(2, len(r) - 1)] if ext else r[-1]) in ("—", "-", ""):
+            manual[i] = was.raw[i]
     # Неизменённое не перезаписывается: ячейка остаётся, если факт тот же —
     # название совпадает без учёта тега, файл тот же (якорь допустим).
     # Название ID из строки таблицы выводится ненадёжно (вторая ячейка бывает
     # контуром «BE» или текстом со ссылками) — сохраняется название из реестра.
-    old = _old_rows(sec, lines, doc_ids)
     cells: Dict[str, List[str]] = {}
     kept_by_tag: Set[str] = set()
     for i, (rel, name) in derived.items():
@@ -1062,13 +1171,16 @@ def build_registry(sec: Section, lines: List[str], kit: Kit) -> List[str]:
             cells[i][1] = _esc(derived[i][1])
     rows = {i: _row(c) for i, c in cells.items()}
     rows.update(manual)
-    return _table(sec.header if ext else SECTION_COLS["registry"],
-                  [rows[i] for i in sorted(rows, key=id_sort_key)])
+    body, gone = was.merge([(i, rows[i]) for i in sorted(rows, key=id_sort_key)])
+    return _table(sec.header if ext else SECTION_COLS["registry"], body), gone
 
 
-def build_coverage(sec: Section, lines: List[str], kit: Kit, key: str) -> List[str]:
+def build_coverage(sec: Section, lines: List[str], kit: Kit,
+                   key: str) -> Tuple[List[str], List[str]]:
+    """(таблица, снятые строки)."""
     types, cols = ({"function"}, FUN_COLS) if key == "fun" else ({"process"}, PROC_COLS)
-    old = _old_rows(sec, lines)
+    was = OldRows(sec, lines, kit)
+    old = was.cells
     names = SECTION_COLS[key]
     out = []
     for rid in sorted(kit.rows_of_type(types), key=id_sort_key):
@@ -1089,22 +1201,21 @@ def build_coverage(sec: Section, lines: List[str], kit: Kit, key: str) -> List[s
                 cells.append(oc)
             else:
                 cells.append(", ".join(sorted(ids, key=id_sort_key)) or "—")
-        out.append(_row(cells))
-    return _table(SECTION_COLS[key], out)
+        out.append((rid, _row(cells)))
+    body, gone = was.merge(out)
+    return _table(SECTION_COLS[key], body), gone
 
 
-def build_sources(sec: Optional[Section], lines: List[str], kit: Kit) -> List[str]:
-    """Таблица раздела по шапкам карточек; sec — нынешний раздел, None — раздела нет."""
-    t0, t1 = sec.tables[0] if sec is not None else (0, 0)
-    old: Dict[str, List[str]] = {}
-    for ln in lines[t0 + 2:t1]:
-        cells = _split_row(ln)
-        m = re.search(r"\b(\d{6,})\b", cells[0]) if cells else None
-        if m:
-            old[m.group(1)] = cells
+def build_sources(sec: Optional[Section], lines: List[str],
+                  kit: Kit) -> Tuple[List[str], List[str]]:
+    """(таблица раздела по шапкам карточек, снятые строки); sec — нынешний раздел, None — раздела
+    нет."""
+    was = OldRows(sec, lines, kit) if sec is not None else None
+    old = was.cells if was is not None else {}
     rows: Dict[str, str] = {}
     for pid, ids in kit.pages.items():
-        reason = old[pid][2] if pid in old and len(old[pid]) > 2 else "—"
+        # «|» без экранирования в «Основании» делит его на ячейки — переносятся все
+        reason = " \\| ".join(old[pid][2:]) if pid in old and len(old[pid]) > 2 else "—"
         if pid in old and len(old[pid]) > 1:
             ids = ids | {i for i in cell_ids(old[pid][1]) if kit.refines_page(i, pid)}
         same = pid in old and len(old[pid]) > 1 and cell_ids(old[pid][1]) == ids
@@ -1114,7 +1225,9 @@ def build_sources(sec: Optional[Section], lines: List[str], kit: Kit) -> List[st
         # страница без артефакта с основанием — ручная строка, переносится как есть
         if pid not in rows and len(cells) > 2 and cells[2] not in ("—", "-", ""):
             rows[pid] = _row(cells)
-    return _table(SECTION_COLS["sources"], [rows[k] for k in sorted(rows, key=int)])
+    new = [(k, rows[k]) for k in sorted(rows, key=int)]
+    body, gone = was.merge(new) if was is not None else ([t for _k, t in new], [])
+    return _table(SECTION_COLS["sources"], body), gone
 
 
 def _atomic_write(matrix: Path, data: bytes) -> None:
@@ -1162,7 +1275,7 @@ def write(docs: Path, matrix: Optional[Path] = None,
             if key not in by_key:
                 continue
             sec = by_key[key]
-            texts = coverage_text_cells(sec, cols) if cols else sources_text_cells(sec)
+            texts = coverage_text_cells(sec, cols, kit) if cols else sources_text_cells(sec, kit)
             if texts:
                 refuse.append(f"«{sec.title}»: текст без ID в выводимой ячейке ×{len(texts)}: "
                               + "; ".join(texts[:6]) + (" …" if len(texts) > 6 else "")
@@ -1173,21 +1286,24 @@ def write(docs: Path, matrix: Optional[Path] = None,
             refuse.append(f"«{by_key['sources'].title}»: ID ячеек, которые пересборка потеряет, "
                           f"×{len(only_src)}: "
                           + "; ".join(only_src[:6]) + (" …" if len(only_src) > 6 else ""))
-        reg = check_registry(by_key["registry"], kit)
-        for ln in reg:
-            if re.search(r"строка без документа|только упоминается|переиспользован", ln):
-                refuse.append("«Реестр ID»: " + ln.strip())
+        reg: List[str] = []
+        for kind, items in registry_findings(by_key["registry"], kit):
+            if kind in (REG_STALE, REG_MENTION, REG_REUSED):
+                _emit(reg, kind, items)
+        refuse += ["«Реестр ID»: " + ln.strip() for ln in reg]
     if refuse:
         return (["✗ --write отказывает, файл не тронут:"] + [f"   {x}" for x in refuse]
                 + ["   сначала «--check», правка документов или ручных строк, затем повтор"]), 2
     lines = text.split("\n")
-    new_tables = {
+    built = {
         "registry": build_registry(by_key["registry"], lines, kit),
         "fun": build_coverage(by_key["fun"], lines, kit, "fun"),
         "proc": build_coverage(by_key["proc"], lines, kit, "proc"),
     }
     if "sources" in by_key:
-        new_tables["sources"] = build_sources(by_key["sources"], lines, kit)
+        built["sources"] = build_sources(by_key["sources"], lines, kit)
+    new_tables = {k: t for k, (t, _gone) in built.items()}
+    unread = [x for k in built for x in unread_line(by_key[k], kit)]
     added_section = "sources" not in by_key and sources_needed(kit, role or kit_role(docs))[0]
     # запись следует форме таблицы (12.12.2026): «не изменён» — по ячейкам, таблица с теми же
     # ячейками не трогается, выровненная она или компактная; изменённая выровненная таблица
@@ -1204,6 +1320,7 @@ def write(docs: Path, matrix: Optional[Path] = None,
         new_rows = _table_cells(new_tables[key])[1:]
         if _table_cells(old_block) == _table_cells(new_tables[key]):
             continue
+        _emit(summary, "   снятые строки", built[key][1])
         added = len(set(new_rows) - set(old_rows))
         removed = len(set(old_rows) - set(new_rows))
         summary.append(f"   «{by_key[key].title}»: строк новых или изменённых {added}, "
@@ -1218,7 +1335,7 @@ def write(docs: Path, matrix: Optional[Path] = None,
         at = api.end
         while not lines[at - 1].strip():
             at -= 1
-        table = build_sources(None, lines, kit)
+        table = build_sources(None, lines, kit)[0]
         lines[at:at] = (["", f"## {SECTION_TITLE['sources']}", ""] + aligned_block(table)
                         + ([""] if at < len(lines) and lines[at].strip() else []))
         summary.append(f"   раздел «{SECTION_TITLE['sources']}» добавлен, строк {len(table) - 2}; "
@@ -1226,12 +1343,12 @@ def write(docs: Path, matrix: Optional[Path] = None,
                        "страниц без артефакта), если раздел был, — в истории git")
     out = "\n".join(lines)
     if out == text:
-        return ["✓ выводимые разделы совпадают с документами — файл не перезаписан"], 0
+        return ["✓ выводимые разделы совпадают с документами — файл не перезаписан"] + unread, 0
     data = (b"\xef\xbb\xbf" if bom else b"") + (out.replace("\n", "\r\n") if crlf else out
                                                   ).encode("utf-8")
     _atomic_write(matrix, data)
     return ["✓ выводимые разделы пересобраны (ручные разделы и строки не тронуты):"] \
-        + summary[::-1], 0
+        + summary[::-1] + unread, 0
 
 
 # ---------------------------------------------------------------- снятие раздела (--drop-sources)

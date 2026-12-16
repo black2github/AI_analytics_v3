@@ -972,8 +972,11 @@ def _matrix_sync_report(docs: Path, role=None) -> Tuple[List[str], bool]:
                 "разделов (matrix_sync) пропущена"], False
     rep, warn = ms.check(docs, matrix, role)
     if warn:
+        # одни неузнанные строки — не расхождение: пересборка их переносит, а не исправляет
         head = ("⚠ выводимые разделы матрицы (matrix_sync) расходятся с документами "
-                "— пересборка: matrix_sync.py --write:")
+                "— пересборка: matrix_sync.py --write:"
+                if any(ln.startswith("⚠") and ms.UNREAD not in ln for ln in rep) else
+                f"⚠ выводимые разделы матрицы (matrix_sync): {ms.UNREAD}:")
     else:
         rep = [ln for ln in rep if not ln.startswith("✓")]
         head = ("✓ выводимые разделы матрицы совпадают с документами (matrix_sync)"

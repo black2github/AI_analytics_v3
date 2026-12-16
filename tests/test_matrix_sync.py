@@ -519,10 +519,13 @@ def test_nfr_rows_written_then_check_converges(tmp_path):
 
 
 def test_lowercase_word_not_doc_id_is_not_registry_id(tmp_path):
-    # несрабатывание: слово в нижнем регистре, не равное id документа, идентификатором не становится
+    # слово в нижнем регистре, не равное id документа, идентификатором не становится: расхождения
+    # с документами нет, строка названа нераспознанной (с 17.12.2026, прежде о ней молчали)
     docs = _nfr_kit(tmp_path, _NFR_ROWS + "| прочее | Заметка | `srs/x.md` |\n")
     report, warn = ms.check(docs)
-    assert not warn and "прочее" not in "\n".join(report), report
+    assert warn and [ln for ln in report if ln.startswith("⚠")] == [
+        "⚠ «Реестр ID»: строки, которые пересборка не распознала, --write переносит как есть ×1: "
+        "прочее"], report
 
 
 def test_other_case_row_is_discrepancy(tmp_path):
