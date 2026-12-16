@@ -336,6 +336,20 @@ def link_spans(v: str) -> List[Tuple[int, int, str, str]]:
     return out
 
 
+_LABEL_TAG_RE = re.compile(r"^\s*\\?\[[^\[\]\\]+\\?\]\s*(?=\S)")
+
+
+def drop_link_tags(v: str) -> str:
+    """Тег сервиса в начале названия ссылки снят: «[[Склад] Паллета](…)» → «[Паллета](…)». Запись
+    различает адрес ссылки, в карточке — ID; тег вне ссылки не трогается (2026-12-16)."""
+    out: List[str] = []
+    pos = 0
+    for start, end, label, url in link_spans(v):
+        out += [v[pos:start], f"[{_LABEL_TAG_RE.sub('', label)}]({url})"]
+        pos = end
+    return "".join(out) + v[pos:]
+
+
 def _strip_markdown_links(v: str) -> str:
     """Снять [text](url) — остаётся название (границы ссылки — link_spans)."""
     out: List[str] = []

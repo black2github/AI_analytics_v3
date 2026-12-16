@@ -9,8 +9,8 @@ import re
 from typing import Dict, List, Optional, Tuple
 from .. import fence as _fence
 from ..html import (
-    _BR_RE, _fm_body, _fm_head, _norm_cell, _plain, _title_key, expand_grid, find_top_tables,
-    parse_md_tables
+    _BR_RE, _fm_body, _fm_head, _norm_cell, _plain, _title_key, drop_link_tags, expand_grid,
+    find_top_tables, parse_md_tables
 )
 from ..columns import (
     _COLUMN_RULES, _is_section_row, is_number_column, is_pair_column, is_row_number,
@@ -1411,7 +1411,7 @@ def check_source_tables(card_text: str, source_text: str,
         return bool(hits)
 
     thin_tables = thin_rows = 0
-    base_rows = 0
+    base_rows = row_numbers = 0
     history = [rows for hdr, rows in parse_md_tables(source_text) if _is_history_table(hdr)]
     if history:
         report.append(f"i таблиц истории изменений не сверялось: {len(history)} "
@@ -1493,6 +1493,7 @@ def check_source_tables(card_text: str, source_text: str,
                 if ci in skip_cols:
                     continue
                 if ci in number_cols and is_row_number(cell):
+                    row_numbers += bool(cell.strip())
                     continue
                 if ci in pair_cols and split_pair(hdr[ci], cell) is not None:
                     cell = pair_tail(cell)
@@ -1580,6 +1581,9 @@ def check_source_tables(card_text: str, source_text: str,
                 f"×{len(url_cells)} полнотой не считаются (живые URL не "
                 "переносятся); содержимое по ссылке — отдельная страница "
                 "или долг")
+    if row_numbers:
+        report.append(f"i номера строк источника из колонки «№» не требуются: {row_numbers} "
+                      "(шаблон data-model.md номер не переносит)")
     if base_rows:
         report.append(
             f"i строки паспорта источника «Где используется» / «Документация» в базовом контракте не "
@@ -1794,6 +1798,10 @@ def source_role_literals(source_text: str) -> Dict[str, set]:
             for r in rows:
                 if i < len(r) and _norm_cell(r[i]):
                     vals.add(_norm_cell(r[i]))
+                    if key == "название" and "](" in r[i]:
+                        # ссылка карточки несёт ID вместо тега: «[ENT-010 Доступы](…)» против
+                        # «[[Сервис] Доступы](…)» источника — та же запись (2026-12-16)
+                        vals.add(_norm_cell(drop_link_tags(r[i])))
 
     for hdr, rows in parse_md_tables(source_text):
         add(hdr, rows)

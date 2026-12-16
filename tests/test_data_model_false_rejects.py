@@ -7,13 +7,14 @@ from pathlib import Path
 import pytest
 
 from app.scripts.CI.kitcheck.checks.card_deviation import (
-    DEVIATION_PREFIX, blank_corrections, find_corrections)
-from app.scripts.CI.kitcheck.checks.card_model import Targets, check_attribute_rows
+    DEVIATION_PREFIX, Corrections, apply_notes, blank_corrections, find_corrections)
+from app.scripts.CI.kitcheck.checks.card_model import Targets, attr_keys, check_attribute_rows
 from app.scripts.CI.kitcheck.checks.card_run import run_check
-from app.scripts.CI.kitcheck.checks.card_source import split_pair
-from app.scripts.CI.kitcheck.columns import is_number_column, is_pair_column, is_row_number
+from app.scripts.CI.kitcheck.checks.card_source import source_role_literals, split_pair
+from app.scripts.CI.kitcheck.columns import (
+    is_number_column, is_pair_column, is_row_number, validate_columns)
 from app.scripts.CI.kitcheck.html import (
-    _norm_cell, _plain, _strip_markdown_links, expand_grid, find_top_tables)
+    _norm_cell, _plain, _strip_markdown_links, drop_link_tags, expand_grid, find_top_tables)
 
 BAD = "✗ НИЖЕ ПОРОГА"
 PAGE, PALLET_PAGE, WORKER_PAGE, OTHER_PAGE = "700001", "700002", "700003", "700099"
@@ -61,7 +62,7 @@ def _card(cid: str, page, title: str, body: str, ctype: str = "data-model") -> s
 
 
 def _kit(tmp_path: Path, source: str, body: str, pages=PAGE, extra_src=None, name="ent-001-invoice.md",
-         title="[Склад] Накладная"):
+         title="[Склад] Накладная", more=None):
     """Комплект из трёх сущностей и выгрузка; возвращает вызов run_check по первой карточке."""
     dm = tmp_path / "docs" / "srs" / "data-model"
     dm.mkdir(parents=True)
@@ -76,6 +77,8 @@ def _kit(tmp_path: Path, source: str, body: str, pages=PAGE, extra_src=None, nam
         "ENT-003", WORKER_PAGE, "Кладовщик", ATTR_HEAD
         + "| Табельный номер | | Строка | Да | Да | Номер |\n| Номер листа | | Строка | Да | Нет | Номер |\n"),
         encoding="utf-8")
+    for fname, text in (more or {}).items():
+        (dm / fname).write_text(text, encoding="utf-8")
     (conf / "[Склад]-Накладная.md").write_text(_src(PAGE, title, source), encoding="utf-8")
     (conf / "[Склад]-Паллета.md").write_text(_src(PALLET_PAGE, "[Склад] Паллета", "Текст."), encoding="utf-8")
     (conf / "[Склад]-Посторонняя.md").write_text(_src(OTHER_PAGE, "Посторонняя", "Текст."), encoding="utf-8")
@@ -142,11 +145,134 @@ def test_pair_order_follows_the_title():
     assert not is_pair_column("Обязательность") and not is_pair_column("Уникальность")
 
 
-def test_attribute_absent_in_card_is_info_not_reject():
-    res = check_attribute_rows(_html(HDR, ("1", "Лишний реквизит", "Строка", "", "Да / Нет")),
-                               [("ENT-001", _body())], Targets(), [])
-    assert res.ok
-    assert any(ln.startswith("i ") and "Лишний реквизит" in ln for ln in res.report)
+EXTRA = ("5", "Код тары", "Строка", "", "Да / Нет")
+EXTRA_CARD = "| Код тары | | Строка | Да | Нет | |"
+
+
+def test_attribute_without_row_in_catalogue_is_rejected(tmp_path):
+    rep, ok = _kit(tmp_path, _html(HDR, *ROWS, EXTRA), _body() + "\nСвязь «Код тары» описана выше.\n")
+    assert not ok
+    assert "атрибуты источника без строки в карточках модели данных ×1 ✗" in rep
+    assert "«Код тары»" in rep.split("без строки в карточках", 1)[1]
+
+
+@pytest.mark.parametrize("pages,good", [((OTHER_PAGE, PAGE), True), (OTHER_PAGE, False)])
+def test_attribute_in_another_card_counts_only_with_the_page(tmp_path, pages, good):
+    """Перенос в другую карточку виден по странице в её шапке; одноимённый атрибут — не перенос."""
+    tare = _card("ENT-004", pages, "Тара", ATTR_HEAD + EXTRA_CARD)
+    rep, ok = _kit(tmp_path, _html(HDR, *ROWS, EXTRA), _body(), more={"ent-004-tare.md": tare})
+    if good:
+        assert "i обязательность и уникальность не сверены: строка атрибута — в другой карточке" in rep
+        assert "Код тары — ENT-004" in rep and "без строки в карточках" not in rep
+    else:
+        assert not ok
+        assert "«Код тары» — одноимённый есть в ENT-004, но страницы нет в confluence_page_ids" in rep
+
+
+def test_glued_source_links_equal_name_with_space():
+    src = _html(HDR, ("1", 'Ссылка на "<a href="a">Склад</a><a href="a">Груза</a>"', "UUID", "", "Да / Нет"))
+    card = ATTR_HEAD + "| Ссылка на «Склад Груза» | | UUID | {} | Нет | |\n"
+    assert check_attribute_rows(src, [("ENT-001", card.format("Да"))], Targets(), []).ok
+    bad = check_attribute_rows(src, [("ENT-001", card.format("Нет"))], Targets(), [])
+    assert not bad.ok and any("обязательность в источнике «да»" in ln for ln in bad.report)
+
+
+@pytest.mark.parametrize("phys,good", [("`tare_code`", True), ("`tare_kind`", False)])
+def test_physical_name_in_brackets_of_the_source_name(phys, good):
+    """«Код тары (tare_code)» источника — строка «Код тары» с физическим именем `tare_code`."""
+    src = _html(HDR, ("5", "Код тары (tare_code)", "Строка", "", "Да / Нет"))
+    card = ATTR_HEAD + EXTRA_CARD.replace("| Код тары | |", f"| Код тары | {phys} |") + "\n"
+    res = check_attribute_rows(src, [("ENT-001", card)], Targets(), [])
+    assert res.ok is good, res.report
+
+
+RENAMED = ("Исправлено как санкционированное отклонение, решение акцептующего 2026-12-16:\n\n"
+           "- ENT-001.«Вид тары»: {}.\n\n")
+
+
+@pytest.mark.parametrize("table", ["html", "md"])
+def test_renamed_attribute_with_note_is_warning(tmp_path, table):
+    new = _body(**{"Код тары": EXTRA_CARD.replace("Код тары", "Вид тары")})
+    md = ("| № | Наименование поля | Обязательность / Уникальность |\n| --- | --- | --- |\n"
+          "| 1 | Есть опись | Нет / Нет |\n| 2 | Код тары | Да / Нет |\n")
+    src = _html(HDR, *ROWS, EXTRA) if table == "html" else md
+    rep, ok = _kit(tmp_path / "a", src, new)
+    assert not ok and "«Код тары»" in rep
+    rep, ok = _kit(tmp_path / "b", src, RENAMED.format("в источнике «Код тары»") + new)
+    assert ok, rep
+    assert "исправлено ENT-001.«Вид тары»" in rep and "без строки в карточках" not in rep
+    # пояснение без прежнего названия и чужое прежнее название ничего не снимают
+    for n, text in enumerate(("название уточнено", "в источнике «Вес тары»")):
+        rep, ok = _kit(tmp_path / f"c{n}", src, RENAMED.format(text) + new)
+        assert not ok, text
+
+
+def test_renamed_attribute_still_compares_obligation():
+    src = _html(HDR, EXTRA)
+    card = RENAMED.format("в источнике «Код тары»") + ATTR_HEAD + EXTRA_CARD.replace("Код тары", "Вид тары").replace(
+        "| Да | Нет |", "| Нет | Нет |") + "\n"
+    items, warns = find_corrections([("ent-001.md", card)], {"ENT-001"})
+    res = check_attribute_rows(src, [("ENT-001", blank_corrections(card))], Targets(), [],
+                               corrected=Corrections(items, attr_keys))
+    assert not warns and res.ok
+    assert any(ln.startswith(DEVIATION_PREFIX) and "обязательность — да" in ln for ln in res.report)
+
+
+@pytest.mark.parametrize("note,n", [("ENT-001.«Вид тары», ENT-001.«Вес»: в источнике «Код тары»", 2),
+                                    ("ENT-001.«Вид тары»: в источнике «Код тары»", 1)])
+def test_source_name_belongs_to_the_only_address(note, n):
+    text = "Исправлено как санкционированное отклонение, решение акцептующего 2026-12-16:\n\n- " + note + "\n"
+    items, _w = find_corrections([("a.md", text)], {"ENT-001"})
+    assert len(items) == n
+    assert [c.source_names for c in items] == ([("Код тары",)] if n == 1 else [(), ()])
+
+
+def test_skipped_row_numbers_are_reported(tmp_path):
+    md = ("| № | Наименование поля | Тип поля |\n| --- | --- | --- |\n"
+          "| 1 | Идентификатор записи | UUID |\n| 2 | Есть опись | Логический |\n")
+    rep, ok = _kit(tmp_path / "a", md, _body())
+    assert ok and "i номера строк источника из колонки «№» не требуются: 2" in rep
+    rep, _ok = _kit(tmp_path / "b", md.replace("| № |", "| Код |"), _body())
+    assert "номера строк источника" not in rep
+
+
+DICT_HEAD = ("| Техническое наименование поля | Русскоязычное наименование поля | Уникальность / Обязательность |\n"
+             "|---|---|---|\n")
+
+
+def test_card_row_with_empty_technical_name_is_found():
+    src = DICT_HEAD + "|  | Код | Да/Нет |\n"
+    assert check_attribute_rows(src, [("ENT-001", src)], Targets(), []).ok
+    bad = check_attribute_rows(src, [("ENT-001", src.replace("Да/Нет", "Нет/Нет"))], Targets(), [])
+    assert not bad.ok and any("«Код»: уникальность" in ln for ln in bad.report)
+
+
+@pytest.mark.parametrize("value,good", [("Нет/Нет", True), ("Нет/Да", False)])
+def test_same_name_in_two_tables_of_one_card(value, good):
+    first = DICT_HEAD + "|  | Код | Да/Да |\n|  | Подсказка | Нет/Да |\n|  | Лейбл | Нет/Да |\n"
+    second = DICT_HEAD + "|  | Код | Да/Да |\n|  | Подсказка | {} |\n"
+    res = check_attribute_rows(second.format("Нет/Нет"), [("ENT-001", first + "\n" + second.format(value))],
+                               Targets(), [])
+    assert res.ok is good, res.report
+
+
+def test_second_header_row_is_not_an_attribute():
+    src = ('<table><thead><tr><td rowspan="2">Наименование поля</td><td rowspan="2">Обязательность / '
+           'Уникальность</td><td colspan="2">Логика</td></tr><tr><td>Создание</td><td>Обновление</td></tr>'
+           '</thead><tbody><tr><td>Есть опись</td><td>Нет / Нет</td><td></td><td></td></tr></tbody></table>')
+    res = check_attribute_rows(src, [("ENT-001", _body())], Targets(), [])
+    assert res.ok, res.report
+
+
+def test_correction_note_does_not_allow_to_drop_the_row(tmp_path):
+    """Заметка об исправлении меняет строку атрибута, а не снимает её: строки нет — ✗."""
+    note = ("Исправлено как санкционированное отклонение, решение акцептующего 2026-12-16:\n\n"
+            "- ENT-001.«Код тары»: тип уточнён.\n\n")
+    src = _html(HDR, *ROWS, EXTRA)
+    rep, ok = _kit(tmp_path / "a", src, note + _body())
+    assert not ok and "без строки в карточках модели данных ×1" in rep
+    rep, ok = _kit(tmp_path / "b", src, note + _body(**{"Код тары": EXTRA_CARD}))
+    assert ok, rep
 
 
 def test_composite_key_explanation():
@@ -354,3 +480,81 @@ def test_changed_obligation_of_corrected_attribute_is_a_warning(tmp_path):
     rep, ok = _kit(tmp_path, _html(HDR, *FIX_ROWS), NOTE.format("акцептующего 2026-12-15", "Вес описи") + card)
     assert ok, rep
     assert "обязательность — да" in rep
+
+
+# ───────────────────────── тег сервиса в подписи ссылки колонки названия
+
+RULE_HEAD = "| Наименование поля | Номер |\n|---|---|\n"
+RULE_SRC = ("**Если** [[Склад] Накладная]([Склад]-Накладная.md).<Есть опись> = true<br>**то** "
+            "[[Склад] Паллета]([Склад]-Паллета.md).<Номер листа><br>**иначе** не заполняется")
+RULE_CARD = ("**Если** [ENT-001 Накладная](ent-001-invoice.md).«Есть опись» == true<br>**то** "
+             "[ENT-002 Паллета](ent-002-pallet.md).«Номер листа»<br>**иначе** не заполняется")
+
+
+def _names(source: str, card: str) -> int:
+    """Число строк колонки названия, которые сторож считает пояснением вместо имени."""
+    hdr, rows = ["Наименование поля", "Номер"], [[card, "1"]]
+    lits = source_role_literals(RULE_HEAD + f"| {source} | 1 |\n")
+    return next(c for c in validate_columns(hdr, rows, path_index=None, source_literals=lits)
+                if c["role"] == "название")["suspicious_count"]
+
+
+def test_service_tag_in_link_label_of_name_column_is_not_a_difference():
+    assert _names(RULE_SRC, RULE_CARD) == 0
+
+
+@pytest.mark.parametrize("old,new", [
+    ("[ENT-002 Паллета](ent-002-pallet.md)", "[ENT-003 Кладовщик](ent-003-worker.md)"),
+    ("[ENT-002 Паллета](ent-002-pallet.md)", "[ENT-002 [Архив] Паллета](ent-002-pallet.md)"),
+    ("== true", "== false"), ("«Номер листа»", "«Вес брутто»"), ("**иначе** не заполняется", "")])
+def test_other_difference_in_name_column_is_still_rejected(old, new):
+    assert old in RULE_CARD and _names(RULE_SRC, RULE_CARD.replace(old, new)) == 1
+
+
+def test_tag_outside_the_link_is_still_a_difference():
+    src = RULE_SRC.replace("[[Склад] Паллета]([Склад]-Паллета.md)", "[Склад] Паллета")
+    assert _names(src, RULE_CARD) == 1
+    assert drop_link_tags("[Склад] Груз и [[Склад] Паллета](п.md)") == "[Склад] Груз и [Паллета](п.md)"
+    assert drop_link_tags("[[Склад]](п.md)") == "[[Склад]](п.md)"
+
+
+# ───────────────────────── снятие строки атрибута и заметка без адреса
+
+REMOVED = "Не перенесено как санкционированное отклонение, решение владельца 2026-12-16: строка «{}». Снято.\n\n"
+
+
+@pytest.mark.parametrize("table", ["html", "md"])
+@pytest.mark.parametrize("name,good", [("Код тары", True), ("5", True), ("Код", False), ("Вид тары", False)])
+def test_removed_attribute_is_named_by_title_or_number(tmp_path, table, name, good):
+    md = ("| № | Наименование поля | Обязательность / Уникальность |\n| --- | --- | --- |\n"
+          "| 2 | Есть опись | Нет / Нет |\n| 5 | Код тары | Да / Нет |\n")
+    src = _html(HDR, *ROWS[:4], EXTRA) if table == "html" else md
+    rep, ok = _kit(tmp_path, src, REMOVED.format(name) + _body())
+    assert ok is good, rep
+    assert (f"снято из сверки — строка «{name}» (строк источника 1)" in rep) is good
+    assert ("в источнике не найдено, по этому элементу ничего не снято" in rep) is not good
+
+
+def test_removed_row_name_with_inner_quotes():
+    src = _src(PAGE, "T", _html(HDR, ("1", "Признак «Есть тара»", "Строка", "", "Да / Нет")))
+    _t, rep, cut = apply_notes(src, [("a.md", REMOVED.format("Признак «Есть тара»"))])
+    assert cut, rep
+
+
+def test_removed_row_name_in_two_tables_removes_both_and_says_so():
+    src = _src(PAGE, "T", _html(HDR, EXTRA) + "\n" + _html(("Тара", "Смысл"), ("Код тары", "Ключ")))
+    text, rep, cut = apply_notes(src, [("a.md", REMOVED.format("Код тары"))])
+    assert cut and "Код тары" not in text and "строк источника 2" in rep[0]
+    # строка, где название стоит не первой ячейкой после номера, не снимается
+    other = _src(PAGE, "T", _html(HDR, ("7", "Вид тары", "Код тары", "", "Да / Нет")))
+    assert not apply_notes(other, [("a.md", REMOVED.format("Код тары"))])[2]
+
+
+def test_correction_without_address_is_info_but_without_decision_is_warning():
+    par = "Исправлено как санкционированное отклонение, {} — заголовок «Версия 31».\n"
+    items, rep = find_corrections([("a.md", par.format("решение акцептующего 2026-12-16"))], {"ENT-001"})
+    assert not items and len(rep) == 1
+    assert rep[0].startswith("i заметка об исправлении: адреса атрибута нет, из сверки ничего не снято")
+    for bad in ("решение акцептующего", "согласовано 2026-12-16"):
+        items, rep = find_corrections([("a.md", par.format(bad))], {"ENT-001"})
+        assert not items and rep[0].startswith("предупреждение: заметка об исправлении без даты")

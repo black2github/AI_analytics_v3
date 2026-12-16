@@ -21,7 +21,7 @@ import html as _html
 import os
 import re
 from pathlib import Path
-from typing import Callable, Dict, List, NamedTuple, Optional, Set, Tuple
+from typing import Callable, Dict, FrozenSet, List, NamedTuple, Optional, Set, Tuple
 from urllib.parse import unquote
 
 from .. import fs as _fs
@@ -288,7 +288,8 @@ class AttrRow(NamedTuple):
     pair: Tuple[Optional[str], Optional[str]]   # обязательность, уникальность карточки
     line: str                     # строка карточки в записи для сравнения
     raw: str                      # строка карточки как записана
-    phys: str = ""                # ключ физического имени — если источник назвал атрибут им
+    other: Tuple[str, ...] = ()   # ключи прочих имён строки: техническое, физическое имя
+    table: FrozenSet[str] = frozenset()   # названия всех строк той же таблицы карточки
 
 
 def _name_columns(hdr: List[str]) -> List[int]:
@@ -330,17 +331,20 @@ def card_attr_rows(text: str) -> List[AttrRow]:
     out: List[AttrRow] = []
     for hdr, rows in parse_md_tables(strip_html_comments(text)):
         cols = _name_columns(hdr)
-        n = cols[0] if cols else None
         keys = [_title_key(h) for h in hdr]
         phys = next((i for i, k in enumerate(keys) if "физ" in k), None)
         both = next((i for i, h in enumerate(hdr) if is_pair_column(h)), None)
         obl = next((i for i, k in enumerate(keys) if "обяз" in k and i != both), None)
         uni = next((i for i, k in enumerate(keys) if "уник" in k and i != both), None)
-        if n is None or (obl is None and both is None):
+        if not cols or (obl is None and both is None):
             continue
+        table = _table_names(cols, rows)
         for r in rows:
-            if n >= len(r) or not r[n].strip():
+            # колонок названия бывает две, и техническое имя карточки вправе быть пустым
+            named = [i for i in cols if i < len(r) and r[i].strip()]
+            if not named:
                 continue
+            n = named[0]
             if both is not None:
                 pair = split_pair(hdr[both], r[both]) if both < len(r) else None
                 pair = pair or (None, None)
@@ -348,7 +352,8 @@ def card_attr_rows(text: str) -> List[AttrRow]:
                 pair = tuple(pair_value(r[i]) if i is not None and i < len(r) else None
                              for i in (obl, uni))
             out.append(AttrRow(_attr_key(r[n]), r[n].strip(), pair, _card_canon(" | ".join(r)),
-                               " | ".join(r), _attr_key(r[phys]) if phys is not None and phys < len(r) else ""))
+                               " | ".join(r), tuple(_attr_key(r[i]) for i in dict.fromkeys(named[1:] + (
+                                   [phys] if phys is not None and phys < len(r) else []))), table))
     return out
 
 
@@ -406,6 +411,51 @@ def _foreign_refs(row: List[str], card: AttrRow, targets: Targets, own_ids: Set[
     return out
 
 
+def _table_names(cols: List[int], rows: List[List[str]]) -> FrozenSet[str]:
+    """Названия строк таблицы атрибутов — первая непустая колонка названия, буквы и цифры."""
+    out = set()
+    for r in rows:
+        name = next((r[i] for i in cols if i < len(r) and not is_row_number(r[i])), "")
+        out.add(_plain_chars(_bare_key(_attr_key(_BR_RE.split(name)[0]))))
+    return frozenset(out - {""})
+
+
+def _same_table(a: FrozenSet[str], b: FrozenSet[str]) -> float:
+    """Доля общих названий двух таблиц атрибутов: одноимённые строки («Код», «Наименование») стоят
+    в таблицах нескольких справочников одной карточки."""
+    return len(a & b) / len(a | b) if a or b else 0.0
+
+
+class _RowIndex:
+    """Строки атрибутов по названию: как записано, без тега сервиса, по прочим именам строки, затем
+    по одним буквам и цифрам — «КлиентБанка» двух соседних ссылок источника равно «Клиент Банка»,
+    «Вес (weight)» — строке «Вес» с физическим именем `weight`."""
+
+    def __init__(self, rows: List[AttrRow]):
+        self._exact: Dict[str, List[AttrRow]] = {}
+        self._letters: Dict[str, List[AttrRow]] = {}
+        for r in rows:
+            for k in dict.fromkeys((r.name, _bare_key(r.name))):
+                self._exact.setdefault(k, []).append(r)
+        for r in rows:
+            for k in r.other:
+                if len(k) > 1 and k not in self._exact:
+                    self._exact[k] = [r]
+            names = (_plain_chars(r.name), _plain_chars(_bare_key(r.name)))
+            for k in dict.fromkeys(names + tuple(n + _plain_chars(o) for n in names for o in r.other)):
+                if k:
+                    self._letters.setdefault(k, []).append(r)
+
+    def find(self, names: List[str]) -> Tuple[Optional[str], str, List[AttrRow]]:
+        """(ключ, название источника, строки карточек); не нашлось — (None, первое название, [])."""
+        for norm, index in ((str, self._exact), (_plain_chars, self._letters)):
+            for x in names:
+                for k in map(norm, attr_keys(x)):
+                    if k in index:
+                        return k, x, index[k]
+        return None, names[0], []
+
+
 class RowsResult(NamedTuple):
     report: List[str]
     ok: bool
@@ -413,21 +463,20 @@ class RowsResult(NamedTuple):
 
 def check_attribute_rows(source_text: str, cards: List[Tuple[str, str]], targets: Targets,
                          catalogue: List[Tuple[str, str]],
-                         corrected=None) -> RowsResult:
+                         corrected=None, page_cards: Optional[Set[str]] = None) -> RowsResult:
     """Строки атрибутов источника против строк карточки, найденных по названию.
 
-    cards — [(ID, текст)] карточек группы, catalogue — [(ID, текст)] каталога модели данных,
+    cards — [(ID, текст)] карточек группы, catalogue — [(ID, текст)] каталога модели данных.
+    page_cards — ID карточек, у которых страница стоит в confluence_page_ids. Строки атрибута нет в
+    карточках группы — ✗ с названием; имя в тексте карточки строку не заменяет. Строка, перенесённая
+    в другую карточку каталога, — i с её ID: перенос виден по странице в шапке той карточки.
+    Одноимённый атрибут другой сущности («Комментарий», «Идентификатор записи») потерю не закрывает.
     corrected — card_deviation.Corrections: расхождение в строке атрибута, названного заметкой об
     исправлении, — предупреждение."""
     rows: List[AttrRow] = [r for _i, t in cards for r in card_attr_rows(t)]
-    by_key: Dict[str, List[AttrRow]] = {}
-    for r in rows:
-        by_key.setdefault(r.name, []).append(r)
-        if _bare_key(r.name) != r.name:
-            by_key.setdefault(_bare_key(r.name), []).append(r)
-    for r in rows:
-        if len(r.phys) > 1 and r.phys not in by_key:
-            by_key[r.phys] = [r]
+    index = _RowIndex(rows)
+    group_texts = {t for _i, t in cards}
+    others = [(i, _RowIndex(card_attr_rows(t))) for i, t in catalogue if t not in group_texts]
     names_of = {_squash(i): {_name(re.sub(r"\[[^\[\]]*\]", "", r.title)) for r in card_attr_rows(t)}
                 for i, t in catalogue if i}
     own_ids = {_squash(i) for i, _t in cards if i}
@@ -436,11 +485,12 @@ def check_attribute_rows(source_text: str, cards: List[Tuple[str, str]], targets
     def has_attr(card_id: str, attr: str) -> bool:
         return attr in names_of.get(card_id, set())
 
-    used: Dict[str, int] = {}
+    used: Set[int] = set()
     bad: List[str] = []
     foreign: List[str] = []
     fixed: List[str] = []
     absent: List[str] = []
+    moved: List[str] = []
     unread: List[str] = []
     checked = 0
     explained: List[str] = []
@@ -449,26 +499,42 @@ def check_attribute_rows(source_text: str, cards: List[Tuple[str, str]], targets
         pair_col = next((i for i, h in enumerate(hdr) if is_pair_column(h)), None)
         if pair_col is None:
             continue
+        src_table = _table_names(_name_columns(hdr), src_rows)
         for r in src_rows:
             names = [x for x in _row_names(hdr, r) if _norm_cell(x)]
             if not names or _is_section_row(r) \
                     or [_title_key(c) for c in r] == [_title_key(h) for h in hdr]:
                 continue
-            key, named = next(((k, x) for x in names for k in attr_keys(x) if k in by_key),
-                              (None, names[0]))
+            key, named, found = index.find(names)
             title = _BR_RE.split(named)[0]
+            note = corrected.of(title) if corrected is not None else None
+            if key is None and note is not None:
+                # атрибут переименован по решению: строка карточки — по адресу заметки
+                key, _new, found = index.find([note.attr])
+                if key is not None:
+                    fixed.append(note.warning(f"название — {_shown_name(title)}"))
             cell = r[pair_col] if pair_col < len(r) else ""
+            if _title_key(cell) == _title_key(hdr[pair_col]):
+                continue                  # вторая строка шапки: заголовок накрыл её rowspan
             want = split_pair(hdr[pair_col], cell)
             shown = _shown_name(title)
             if key is None:
-                if want is not None:
-                    absent.append(shown)
+                if want is None:
+                    continue
+                same = [i for i, ix in others if i and ix.find(names)[0] is not None]
+                where = [i for i in same if i in (page_cards or ())]
+                if where:
+                    moved.append(f"{shown} — {', '.join(where[:3])}")
+                else:
+                    # и при заметке об исправлении: она меняет строку, а не снимает её
+                    absent.append(f"«{shown}»" + (
+                        f" — одноимённый есть в {', '.join(same[:3])}, но страницы нет в "
+                        "confluence_page_ids этой карточки" if same else ""))
                 continue
-            found = by_key[key]
-            k = used.get(key, 0)
-            used[key] = k + 1
-            row = found[min(k, len(found) - 1)]
-            note = corrected.of(title) if corrected is not None else None
+            # одноимённых строк несколько: первой — из таблицы карточки, ближайшей по составу;
+            # строка, уже отданная другой строке источника, — в последнюю очередь
+            row = min(found, key=lambda x: (id(x) in used, -_same_table(x.table, src_table)))
+            used.add(id(row))
             if want is None:
                 if cell.strip():
                     unread.append(f"{shown}: {cell.strip()[:40]!r}")
@@ -515,12 +581,16 @@ def check_attribute_rows(source_text: str, cards: List[Tuple[str, str]], targets
         report.append(f"i обязательность и уникальность с пояснением в источнике, пояснение есть в "
                       f"карточке ×{len(explained)} ({'; '.join(explained[:4])})")
     if absent:
-        report.append(f"i обязательность и уникальность не сверены: атрибут не найден по названию "
-                      f"×{len(absent)} ({'; '.join(absent[:5])})")
+        report.append(f"атрибуты источника без строки в карточках модели данных ×{len(absent)} "
+                      "✗ НИЖЕ ПОРОГА")
+        report += [f"      {t}" for t in absent[:12]]
+    if moved:
+        report.append(f"i обязательность и уникальность не сверены: строка атрибута — в другой карточке "
+                      f"модели данных ×{len(moved)} ({'; '.join(moved[:5])})")
     if unread:
         report.append(f"i обязательность и уникальность не разобраны в ячейке источника ×{len(unread)} "
                       f"({'; '.join(unread[:3])})")
-    return RowsResult(report, not bad and not foreign)
+    return RowsResult(report, not bad and not foreign and not absent)
 
 
 def _plain_chars(text: str) -> str:

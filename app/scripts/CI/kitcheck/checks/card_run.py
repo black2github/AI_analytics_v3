@@ -548,7 +548,8 @@ def _rc_source_cell_completeness(fx: "_SourceCtx") -> Tuple[List[str], bool]:
                 pages.append((p, p_text, f" ({_extra_page_tag(p, p_text)})"))
         for page, page_text, tag in pages:
             row_rep, row_ok = check_attribute_rows(page_text, model.cards, model.targets(page),
-                                                   model.catalogue, corrected=model.corrected)
+                                                   model.catalogue, corrected=model.corrected,
+                                                   page_cards=model.page_cards.get(_page_id_of(page_text)))
             report.extend(ln if ln.startswith(" ") else ln + tag for ln in row_rep)
             ok = ok and row_ok
     return report, ok

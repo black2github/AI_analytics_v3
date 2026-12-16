@@ -21,7 +21,10 @@
   разбор, что у сверки тел шагов). Раздел — md-заголовок с этим именем (без номера, разметки,
   регистра и «:» на конце) до следующего заголовка того же или старшего уровня. Строка —
   строка HTML-таблицы (<tr>…</tr>, в том числе на нескольких строках файла) или pipe-таблицы,
-  у которой текст первой ячейки без тегов, разметки, регистра и «:» на конце равен имени.
+  у которой текст первой ячейки без тегов, разметки, регистра и «:» на конце равен имени. Первая
+  ячейка — номер строки или пусто: строка адресуется ещё и первой следующей ячейкой с названием
+  (2026-12-16); адрес по номеру («строка «6»») действует. Имя стоит в нескольких строках или
+  таблицах страницы — снимаются все, их число — в отчёте.
 - Абзац заметки «Не перенесено … санкционированное отклонение …» вырезается из текстов
   карточек группы перед сверкой: ни его «шаг 0», ни его цитаты потерю не закрывают.
 - Видимость: на группу — строка «предупреждение: санкционированное отклонение …» с элементами
@@ -33,8 +36,11 @@
   карточки модели данных: адрес исправленного — `ENT-NNN.«Атрибут»` в пунктах списка под абзацем
   или в самом абзаце после даты (до «:» пункта; дальше — пояснение). Из источника ничего не
   вырезается: потеря в строке НАЗВАННОГО атрибута становится предупреждением с текстом источника,
-  остальные строки судятся как прежде. Без даты или слова «решение» заметка ничего не снимает —
-  предупреждение. У карточек других типов заметка не разбирается.
+  остальные строки судятся как прежде. Переименованный атрибут — `ENT-NNN.«Новое»: в источнике
+  «Прежнее»`: строка источника сверяется со строкой «Новое». Без даты или слова «решение» заметка
+  ничего не снимает — предупреждение; дата и решение есть, адреса атрибута нет (исправлен
+  заголовок, литерал вне таблицы атрибутов) — строка i, форма законная. У карточек других типов
+  заметка не разбирается.
 - Без заметки ничего не вызывается: отчёт прежний до байта.
 
 Слой — миграция: снятие действует только на сверку с выгрузкой."""
@@ -42,6 +48,7 @@ import html as _html
 import re
 from typing import Dict, List, Optional, Tuple
 
+from ..columns import is_row_number
 from ..html import _fm_body
 from ..md import code_line_flags
 
@@ -52,7 +59,7 @@ _NOT_MOVED_RE = re.compile(r"не\s+перенесен", re.I)
 _DECISION_RE = re.compile(r"(?<![\w-])решени", re.I)
 _DATE_RE = re.compile(r"(?<![\d.-])(\d{4}-\d{2}-\d{2}|\d{2}\.\d{2}\.\d{4})(?![\d-])")
 _EL_STEP_RE = re.compile(r"^шаг(?:и)?\s+(№?\s*\d+(?:\.\d+)*(?:\s*,\s*№?\s*\d+(?:\.\d+)*)*)$", re.I)
-_EL_NAMED_RE = re.compile(r"^(раздел|строка)\s+«([^«»]+)»$", re.I)
+_EL_NAMED_RE = re.compile(r"^(раздел|строка)\s+«([^«»]+|[^«»]*(?:«[^«»]*»[^«»]*)+)»$", re.I)
 _NUM_RE = re.compile(r"\d+(?:\.\d+)*")
 _MD_HEAD_RE = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 _TR_RE = re.compile(r"<tr\b[^>]*>.*?</tr\s*>", re.I | re.S)
@@ -154,14 +161,18 @@ _CORRECTED_RE = re.compile(r"исправлен", re.I)
 _ATTR_ADDRESS_RE = re.compile(
     r"([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d+(?:\.\d+)*)(?:\s[^\]«»]*\]\([^)]*\))?\s*\.\s*"
     r"«([^«»]*(?:«[^«»]*»[^«»]*)*)»")
+# переименованный атрибут: прежнее название — в пояснении пункта, «в источнике «X»»
+_SOURCE_NAME_RE = re.compile(r"в источнике\s*[-–—:]?\s*«([^«»]*(?:«[^«»]*»[^«»]*)*)»", re.I)
 _LIST_ITEM_RE = re.compile(r"^\s*(?:[-+*]|\d+[.)])\s+")
 
 
 class Correction:
-    """Исправленный атрибут: карточка с заметкой, ID, название и дата решения."""
+    """Исправленный атрибут: карточка с заметкой, ID, название, дата решения; source_names —
+    названия источника, если атрибут переименован."""
 
-    def __init__(self, card: str, date: str, card_id: str, attr: str):
+    def __init__(self, card: str, date: str, card_id: str, attr: str, source_names=()):
         self.card, self.date, self.card_id, self.attr = card, date, card_id, attr
+        self.source_names = tuple(source_names)
 
     def warning(self, source_text: str) -> str:
         return (f"{DEVIATION_PREFIX} (решение {self.date}, {self.card}): исправлено "
@@ -175,8 +186,9 @@ class Corrections:
         self._keys_of = keys_of
         self._by_key = {}
         for c in items:
-            for k in keys_of(c.attr):
-                self._by_key.setdefault(k, c)
+            for name in (c.attr,) + c.source_names:
+                for k in keys_of(name):
+                    self._by_key.setdefault(k, c)
 
     def __bool__(self) -> bool:
         return bool(self._by_key)
@@ -232,21 +244,31 @@ def _correction_spans(text: str) -> List[Tuple[int, int, str, List[str]]]:
 
 
 def find_corrections(cards: List[Tuple[str, str]], own_ids) -> Tuple[List[Correction], List[str]]:
-    """(исправленные атрибуты карточек own_ids, предупреждения о заметках без даты, слова «решение»
-    или адреса) по текстам карточек [(имя, текст)]."""
+    """(исправленные атрибуты карточек own_ids, строки отчёта о заметках, которые ничего не снимают:
+    без даты или слова «решение» — предупреждение, без адреса атрибута — i) по текстам карточек
+    [(имя, текст)]."""
     out: List[Correction] = []
     warns: List[str] = []
     for name, text in cards:
         for _a, _b, par, items in _correction_spans(text):
             dm = _DATE_RE.search(par)
             parts = items or ([x for x in par[dm.end():].split(";")] if dm else [])
-            found = [m.groups() for x in parts
-                     for m in _ATTR_ADDRESS_RE.finditer(_before_colon(x) if items else x)]
-            if not (dm and _DECISION_RE.search(par) and found):
-                warns.append(f"предупреждение: заметка об исправлении без даты, слова «решение» или "
-                             f"адреса ENT-NNN.«Атрибут» — ничего не снято ({name}: «{par[:90]}…»)")
+            found = []
+            for x in parts:
+                head = _before_colon(x) if items else x
+                where = [m.groups() for m in _ATTR_ADDRESS_RE.finditer(head)]
+                # прежнее название относится к адресу, только когда адрес в пункте один
+                old = _SOURCE_NAME_RE.findall(x[len(head):]) if len(where) == 1 else []
+                found += [(i, attr, old) for i, attr in where]
+            if not (dm and _DECISION_RE.search(par)):
+                warns.append(f"предупреждение: заметка об исправлении без даты или слова «решение» — "
+                             f"ничего не снято ({name}: «{par[:90]}…»)")
                 continue
-            out += [Correction(name, dm.group(1), i, attr) for i, attr in found if i in own_ids]
+            if not found:
+                warns.append(f"i заметка об исправлении: адреса атрибута нет, из сверки ничего не снято "
+                             f"({name}: «{par[:90]}…»)")
+                continue
+            out += [Correction(name, dm.group(1), i, attr, old) for i, attr, old in found if i in own_ids]
     return out, warns
 
 
@@ -319,20 +341,29 @@ def _section_spans(lines: List[str], start: int, name: str) -> List[Tuple[int, i
     return out
 
 
+def _row_names(cells: List[str]) -> set:
+    """Имена, по которым строку называет заметка: первая ячейка и, если она — номер строки или
+    пуста, первая следующая ячейка с текстом, который не номер."""
+    plain = [_plain_name(c.strip()) for c in cells]      # « 5 » — имя «5», а не номер перед пустотой
+    names = set(plain[:1])
+    if plain and is_row_number(plain[0]):
+        names.add(next((p for p in plain[1:] if not is_row_number(p)), plain[0]))
+    return names - {""}
+
+
 def _row_spans(text: str, start: int, name: str) -> List[Tuple[int, int, int, int]]:
     """[(смещение начала, смещение конца, первая строка, последняя строка)] строк таблиц."""
     out = []
     off0 = sum(len(x) + 1 for x in text.split("\n")[:start])
     for m in _TR_RE.finditer(text, off0):
-        c = _CELL_RE.search(m.group(0))
-        if c and _plain_name(c.group(1)) == name:
+        if name in _row_names(_CELL_RE.findall(m.group(0))):
             out.append((m.start(), m.end(), text.count("\n", 0, m.start()),
                         text.count("\n", 0, m.end())))
     for i, ln in enumerate(text.split("\n")):
         if i < start or not ln.lstrip().startswith("|"):
             continue
         cells = ln.strip().strip("|").split("|")
-        if cells and _plain_name(cells[0]) == name:
+        if name in _row_names(cells):
             off = sum(len(x) + 1 for x in text.split("\n")[:i])
             out.append((off, off + len(ln.rstrip("\r")), i, i))
     return out
