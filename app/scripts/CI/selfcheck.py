@@ -845,8 +845,10 @@ def _kc_repo_root(ctx: "_KitCtx") -> Tuple[List[str], bool]:
         root = _docs_r                      # комплект = корень репозитория
     elif (_docs_r.parent / ".git").exists():
         root = _docs_r.parent               # стендовая: <root>/docs
-    elif (docs / "srs").is_dir() or (docs / "brd").is_dir():
-        root = _docs_r                      # вне git (тесты): прежний признак
+    elif (docs / "srs").is_dir() or (docs / "brd").is_dir() or _docs_r.name != "docs":
+        # вне git: сам комплект. Родитель — корень, только если комплект лежит в docs/: сборка гейта
+        # лежит прямо во временном каталоге, и без srs/ и brd/ посторонними читались все его файлы
+        root = _docs_r
     else:
         root = _docs_r.parent
     # prompts/ — промпты этапов планировщика (протокол §10, инструкции

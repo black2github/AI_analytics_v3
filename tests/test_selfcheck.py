@@ -1263,6 +1263,43 @@ def test_root_prompts_dir_is_legit_and_junk_still_flagged(tmp_path):
     assert "prompts" not in junk[0].split(" — ")[0]      # не в перечне мусора
 
 
+def _junk(docs):
+    return [ln for ln in selfcheck.run(docs, None)[0] if "посторонние файлы" in ln]
+
+
+def test_root_of_copy_outside_git_without_srs_is_the_kit(tmp_path):
+    # сборка гейта — <временный каталог>/transfer-gate-…: соседи по временному каталогу не проверяются
+    docs = tmp_path / "transfer-gate-x1"
+    make(docs / "service-vision.md", "---\nid: VIS-001\ntitle: 'В'\ntype: vision\n---\n\n# В\n")
+    make_matrix(docs)
+    make(tmp_path / "чужое.log", "x\n")
+    (tmp_path / "чужой-каталог").mkdir()
+    assert not _junk(docs)
+    make(docs / "build.py", "print(1)\n")                  # посторонний файл самого комплекта — ✗
+    assert "×1 (build.py)" in _junk(docs)[0]
+
+
+def test_root_of_kit_without_srs_still_flags_foreign_files(tmp_path):
+    # комплект без srs/ и brd/ в docs/ — корень прежний, родитель: под git и вне его
+    docs = tmp_path / "docs"
+    make(docs / "service-vision.md", "---\nid: VIS-001\ntitle: 'В'\ntype: vision\n---\n\n# В\n")
+    make_matrix(docs)
+    make(tmp_path / "fix_all.py", "print(1)\n")
+    assert "×1 (fix_all.py)" in _junk(docs)[0]
+    (tmp_path / ".git").mkdir()
+    assert "×1 (fix_all.py)" in _junk(docs)[0]
+
+
+def test_root_of_domain_kit_without_srs_still_flags_foreign_files(tmp_path):
+    # комплект домена без srs/ в подкаталоге репозитория: корень — репозиторий
+    (tmp_path / ".git").mkdir()
+    docs = tmp_path / "mq-adapter"
+    make(docs / "service-vision.md", "---\nid: VIS-001\ntitle: 'В'\ntype: vision\n---\n\n# В\n")
+    make_matrix(docs)
+    make(tmp_path / "fix_all.py", "print(1)\n")
+    assert "×1 (fix_all.py)" in _junk(docs)[0]
+
+
 def test_root_topology_repo_root_as_docs(tmp_path):
     # эталонная топология: --docs = корень репозитория (есть .git):
     # brd/srs штатны, а мусор в корне флагуется
