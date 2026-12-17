@@ -260,10 +260,13 @@ def _legend_section(text: str) -> Optional[str]:
 
 
 def _declared_prefixes(section: str) -> set:
-    """Префиксы ID, описанные в разделе: жирные ячейки таблиц (`**CTL /
-    CTL-GRP**`, `**F-CL / F-BNK**` → CTL, F) и токены в обратных кавычках."""
+    """Префиксы ID, описанные в строках таблиц раздела: жирные ячейки (`**CTL /
+    CTL-GRP**`, `**F-CL / F-BNK**` → CTL, F) и токены в обратных кавычках. Текст вне
+    таблиц префикс не описывает: абзац шаблона о правке карточек называет `INTC`, `CHD`,
+    `BND`, и тип без строки в таблице читался описанным (17.12.2026)."""
     out: set = set()
-    for m in _LEGEND_TOKEN_RE.finditer(section):
+    rows = "\n".join(ln for ln in section.splitlines() if ln.lstrip().startswith("|"))
+    for m in _LEGEND_TOKEN_RE.finditer(rows):
         raw = m.group(1) or m.group(2) or ""
         for tok in re.split(r"\s*[/,]\s*", raw):
             head = tok.strip("` ").split("-")[0]

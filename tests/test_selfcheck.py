@@ -1883,8 +1883,20 @@ class TestReadmeLegend:
         assert not any("по имени «Подсервисы»" in ln for ln in report)
 
     def test_declared_prefixes_parsing(self):
-        sec = "| **F-CL / F-BNK** | | |\n| **CTL / CTL-GRP** | | |\n`DM` для реестров, **US / FR / NFR** |"
+        sec = "| **F-CL / F-BNK** | | |\n| **CTL / CTL-GRP** | | |\n| `DM` для реестров | **US / FR / NFR** |"
         assert selfcheck._declared_prefixes(sec) == {"F", "CTL", "DM", "US", "FR", "NFR"}
+        # текст раздела вне таблицы префикс не описывает (17.12.2026)
+        assert selfcheck._declared_prefixes(sec + "\n\nДокументы `INTC`, `CHD` и **BND** изменяют по задаче.\n") \
+            == {"F", "CTL", "DM", "US", "FR", "NFR"}
+
+    def test_prefix_named_only_in_text_is_not_declared(self, tmp_path):
+        # абзац шаблона README о правке карточек называет INTC, строки таблицы типов нет — ⚠
+        readme = _LEGEND_README.replace(
+            "| **INTC** | Описание метода | `srs/internal-contract/` |\n", "").replace(
+            "### Поля frontmatter", "Документы `INTC`, `LIBC`, `CHD`, `BND` изменяют по задаче.\n\n### Поля frontmatter")
+        report, ok, _ = self._run(tmp_path, readme)
+        assert ok and any("префиксы ID комплекта не описаны" in ln and "INTC ×1" in ln
+                          and "FUN" not in ln.split(":")[-1] for ln in report), report
 
 
 # --- структурные сторожа: sidecar-примеры и относительные ссылки (P-20, 2026-10-10) ---

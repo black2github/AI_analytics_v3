@@ -58,6 +58,16 @@ def test_outside_type_described_by_kit_prefix_is_info(tmp_path):
     assert not _has(lines, "✗ [TECH-029]")
 
 
+def test_prefix_named_only_in_text_does_not_describe_the_type(tmp_path):
+    # абзац шаблона README о правке карточек называет префикс, строки таблицы типов нет — отказ
+    # (17.12.2026; прежде тип читался описанным)
+    readme = _README.replace("### Поля frontmatter", "Документы `AGT`, `INTC` изменяют по задаче, по "
+                             "образцу соседних.\n\n### Поля frontmatter")
+    lines, ready, _ = _run(_with_flag(tmp_path, readme))
+    assert not ready and _has(lines, "✗ [TECH-029] типы вне закрытого набора платформы не описаны в "
+                                     "README комплекта: agent ×1 (AGT)"), "\n".join(lines)
+
+
 def test_outside_type_described_by_token_is_info(tmp_path):
     readme = _README.replace("### Поля frontmatter", "Тип `agent` — агент.\n\n### Поля frontmatter")
     lines, _r, _d = _run(_with_flag(tmp_path, readme))
