@@ -1235,6 +1235,12 @@ def check_matrix_sync(gate: Gate, staged: Path, docs: Path, role: KitRole,
                      + "; ".join(rows[:6]) + ("…" if len(rows) > 6 else "")
                      + " — --write переносит их как есть",
                      check="матрица: нераспознанные строки", items=(by_key[key].title, rows))
+        cells = ms.extra_cells(by_key[key], kit) if key in by_key and not block else []
+        if cells:
+            gate.add("⚠", code, f"«{by_key[key].title}»: {ms.EXTRA} ×{len(cells)}: "
+                     + "; ".join(cells[:6]) + ("…" if len(cells) > 6 else "")
+                     + " — лишнее --write не переносит («|» внутри ячейки экранируется)",
+                     check="матрица: лишние ячейки", items=(by_key[key].title, cells))
     for key, types, cols in (("fun", {"function"}, ms.FUN_COLS),
                              ("proc", {"process"}, ms.PROC_COLS)):
         sec = by_key.get(key)

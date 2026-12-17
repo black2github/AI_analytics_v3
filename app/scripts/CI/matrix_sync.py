@@ -58,7 +58,9 @@
 Правила вывода:
 - реестр ID: ID из шапок документов, ID в начале заголовков тел и ID в
   первой ячейке строки таблицы, записанный без ссылки (справочники EXT,
-  группы CTL-GRP); локальные ID экранных форм и нотификаций (FLD, B, EV, FF,
+  группы CTL-GRP); таблица решений бизнес-правил ТР-NN — наравне с BR (17.12.2026): определяют её
+  жирная строка шаблона «**ТР-01 — <название>** · Hit policy: …», заголовок или первая ячейка
+  строки таблицы, упоминание в тексте — нет; локальные ID экранных форм и нотификаций (FLD, B, EV, FF,
   M, MSG, US) в реестр не входят; название документа — title (conventions §5:
   собственное наименование), без title — H1 без ID; у части документа (суб-ID)
   с title главной карточки — title и через тире хвост H1 части («… — вкладка
@@ -90,10 +92,11 @@
   законное уточнение и сохраняется.
 
 Строка выводимой таблицы, которую пересборка не узнала, не пропадает (17.12.2026): ID не распознан
-(«ТР-07», произвольный текст), в первой ячейке рядом с узнанным стоит ID или страница, которых нет в
+(«ПР-9», произвольный текст), в первой ячейке рядом с узнанным стоит ID или страница, которых нет в
 документах, страница источника без артефакта и без «Основания», повтор ручной строки или страницы с
 другим содержанием. Такая строка переносится как есть, после той же соседней строки, а `--check` и
-`--write` называют её ⚠. Строки, которые пересборка снимает, `--write` называет поимённо.
+`--write` называют её ⚠. Ячейки сверх колонок шапки (чаще всего «|» без экранирования) у выводимой
+строки не переносятся — их содержимое тоже называет ⚠. Строки, которые пересборка снимает, `--write` называет поимённо.
 
 Срез матрицы (12.12.2026): матрица большого комплекта — сотни строк, агент режима изменения
 читает только строки своих карточек. `--rows <ID>[,<ID>…]` печатает для каждого раздела, где
@@ -173,8 +176,10 @@ PROC_COLS = ["callproc", "fun", "ext", "ntf", "scr", "ctl", "data", "prn"]
 
 LOCAL_PREFIXES = {"FLD", "B", "EV", "FF", "M", "MSG", "US", "E"}
 _TAIL = r"(?!\.?[A-Za-z0-9])(?![\w-])"
-_ID = r"[A-Z]{2,}(?:-[A-Z0-9]+)*-\d+(?:\.\d+)*"
-_ANY_ID = r"[A-Z]+(?:-[A-Z0-9]+)*-\d+(?:\.\d+)*"
+# ТР — таблица решений (шаблон business-rules.md), единственный префикс стандарта кириллицей
+_TR_ID = r"ТР-\d+"
+_ID = r"(?:[A-Z]{2,}(?:-[A-Z0-9]+)*-\d+(?:\.\d+)*|" + _TR_ID + ")"
+_ANY_ID = r"(?:[A-Z]+(?:-[A-Z0-9]+)*-\d+(?:\.\d+)*|" + _TR_ID + ")"
 ID_RE = re.compile(r"(?<![\w-])(" + _ID + r")" + _TAIL)
 ANY_ID_RE = re.compile(r"(?<![\w-])(" + _ANY_ID + r")" + _TAIL)
 RANGE_RE = re.compile(r"(?<![\w-])(" + _ID + r")\s*(?:…|\.\.\.|–|—)\s*(" + _ID + r")(?![\w-])")
@@ -185,6 +190,8 @@ HEAD_ID_RE = re.compile(
 SUFFIX_ID_RE = re.compile(r"(?<![\w-])(" + _ID + r"-[A-Z]{1,3})(?![\w-])")
 # ID документа любой формы — только для ячейки, которая целиком и есть ID
 FULL_CELL_ID_RE = re.compile(r"[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+(?:\.\d+)*")
+# определение таблицы решений: «**ТР-01 — <название>** · Hit policy: …»
+TR_BOLD_RE = re.compile(r"^\*\*(" + _TR_ID + r")\s*[—–.:-]\s*(\S.*?)\*\*")
 TABLE_DEF_RE = re.compile(r"^\|\s*\**(" + _ANY_ID + r")" + _TAIL + r"\**\s*\|")
 
 
@@ -302,7 +309,8 @@ def cell_ids(cell: str) -> Set[str]:
 # снимаются; непустой остаток — свободный текст, который пересборка заменила бы
 # на «—» молча (задача 13, решение владельца пилота 2026-10-18)
 _MD_LINK_TEXT_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")
-_ID_TOKEN_RE = re.compile(r"(?<![\w-])[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+(?:\.\d+)*(?![\w-])")
+_ID_TOKEN_RE = re.compile(r"(?<![\w-])(?:[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+(?:\.\d+)*|" + _TR_ID
+                          + r")(?![\w-])")
 _CELL_NOISE_RE = re.compile(r"[\s,;—–…*`]+|\.\.\.|-")
 
 
@@ -542,7 +550,17 @@ class Kit:
                     m = HEAD_ID_RE.match(ln)
                     if m:
                         hid, name = m.group(1), m.group(2)
+                        if id_prefix(hid) == "ТР":
+                            name = re.split(r"\s*·\s*", name)[0].lstrip("—–- ")
                         amap[scx.gitlab_slug(ln.lstrip("#").strip())] = hid
+                elif TR_BOLD_RE.match(ln):
+                    m = TR_BOLD_RE.match(ln)
+                    hid, name = m.group(1), m.group(2)
+                    # заголовок «### ТР-01» без названия и строка таблицы, где ТР лишь назван
+                    # первым, названия не дают — его дом здесь
+                    if hid in self.table_defs or not self.defs.get(hid, ("", "—"))[1]:
+                        self.defs.pop(hid, None)
+                        self.table_defs.discard(hid)
                 else:
                     m = TABLE_DEF_RE.match(ln)
                     if m and m.group(1) not in self.fm:
@@ -750,10 +768,28 @@ def unread_rows(sec: Section, kit: Kit) -> List[str]:
             for r, (_k, fate) in zip(sec.rows, read_rows(sec, kit, sec.rows)) if fate == AS_IS]
 
 
-def unread_line(sec: Section, kit: Kit) -> List[str]:
-    """Строка ⚠ о неузнанных строках раздела либо пусто."""
+# то же — о ячейках, для которых в шапке нет колонки
+EXTRA = "ячеек больше, чем колонок"
+ROW_NOTES = (UNREAD, EXTRA)
+
+
+def extra_cells(sec: Section, kit: Kit) -> List[str]:
+    """Содержимое ячеек сверх шапки у строк, которые пересборка пишет заново: «<ID>: «…»». Строка
+    источников переносит «Основание» целиком, ручная строка реестра — как есть: там потери нет."""
+    if sec.key == "sources":
+        return []
+    own = section_own(sec, kit)
+    return [f"{k}: «{_cell_quote(' | '.join(r[len(sec.header):]))}»"
+            for r, (k, fate) in zip(sec.rows, read_rows(sec, kit, sec.rows))
+            if fate == "" and k in own and any(c.strip() for c in r[len(sec.header):])]
+
+
+def row_notes(sec: Section, kit: Kit) -> List[str]:
+    """Строки ⚠ раздела о строках, которые пересборка не узнала или перенесёт не целиком."""
     lines: List[str] = []
     _emit(lines, f"«{sec.title}»: {UNREAD}, --write переносит как есть", unread_rows(sec, kit), 12)
+    _emit(lines, f"«{sec.title}»: {EXTRA} — лишнее --write не переносит («|» внутри ячейки "
+                 "экранируется)", extra_cells(sec, kit), 8)
     return ["⚠ " + ln.strip() for ln in lines]
 
 
@@ -1024,7 +1060,7 @@ def check(docs: Path, matrix: Optional[Path] = None,
                           else f"i «{s.title}»:")
             report.extend(lines)
         if not blocking_structure(sections):      # иначе --write отказывает — терять нечего
-            report.extend(unread_line(s, kit))
+            report.extend(row_notes(s, kit))
     warn = any(ln.startswith("⚠") for ln in report)
     if not warn:
         report.append("✓ выводимые разделы матрицы совпадают с документами")
@@ -1303,7 +1339,7 @@ def write(docs: Path, matrix: Optional[Path] = None,
     if "sources" in by_key:
         built["sources"] = build_sources(by_key["sources"], lines, kit)
     new_tables = {k: t for k, (t, _gone) in built.items()}
-    unread = [x for k in built for x in unread_line(by_key[k], kit)]
+    notes = [x for k in built for x in row_notes(by_key[k], kit)]
     added_section = "sources" not in by_key and sources_needed(kit, role or kit_role(docs))[0]
     # запись следует форме таблицы (12.12.2026): «не изменён» — по ячейкам, таблица с теми же
     # ячейками не трогается, выровненная она или компактная; изменённая выровненная таблица
@@ -1343,12 +1379,12 @@ def write(docs: Path, matrix: Optional[Path] = None,
                        "страниц без артефакта), если раздел был, — в истории git")
     out = "\n".join(lines)
     if out == text:
-        return ["✓ выводимые разделы совпадают с документами — файл не перезаписан"] + unread, 0
+        return ["✓ выводимые разделы совпадают с документами — файл не перезаписан"] + notes, 0
     data = (b"\xef\xbb\xbf" if bom else b"") + (out.replace("\n", "\r\n") if crlf else out
                                                   ).encode("utf-8")
     _atomic_write(matrix, data)
     return ["✓ выводимые разделы пересобраны (ручные разделы и строки не тронуты):"] \
-        + summary[::-1] + unread, 0
+        + summary[::-1] + notes, 0
 
 
 # ---------------------------------------------------------------- снятие раздела (--drop-sources)
