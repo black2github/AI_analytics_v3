@@ -469,6 +469,8 @@ class Gate:
         self.items: Dict[int, Tuple[str, List[str], bool]] = {}
         self.reasons: Dict[int, List[str]] = {}
         self.fresh: Dict[int, str] = {}
+        # полные пути этого прогона (корни клона и сборка): в ключ сопоставления не входят
+        self.roots: List[str] = []
 
     def add(self, mark: str, crit: str, text: str, check: Optional[str] = None,
             items: Optional[Tuple[str, List[str]]] = None, fresh: Optional[str] = None,
@@ -577,6 +579,17 @@ def _blocker_key(crit: str, check: str, text: str) -> Tuple[str, str, str]:
     return (crit.strip(), check.strip(), _NUM_RE.sub("#", " ".join(text.split())))
 
 
+def without_roots(text: str, roots: List[str]) -> str:
+    """Текст строки без полных путей прогона — для сопоставления с прошлым отчётом и с базой: путь
+    временной копии базы и соседнего клона другой, а блокер тот же («CODEOWNERS в <путь>
+    отсутствует»). В отчёте путь остаётся. Разделитель в пути любой."""
+    for r in sorted({x.rstrip("/\\") for x in roots}, key=len, reverse=True):
+        if len(Path(r).parts) > 1 and Path(r).is_absolute():
+            pat = r"[\\/]".join(re.escape(p) for p in re.split(r"[\\/]", r))
+            text = re.sub(pat + r"(?![\w.-])", "<корень>", text)
+    return text
+
+
 # прежние коды отчёта (до 12.12.2026) → коды действующего списка (таблица 3.1 постановки
 # К-06): отчёт --baseline, записанный до смены кодов, сопоставляется без ложных «новых»
 # блокеров. Делящиеся коды разводятся по проверке (колонка «Проверка» не менялась) и тексту
@@ -604,14 +617,21 @@ def legacy_code(crit: str, check: str, text: str) -> str:
     return crit
 
 
-def read_baseline(path: Path) -> Optional[List[Tuple[str, str, str]]]:
+# шапка отчёта --report: «Рабочий репозиторий: `<корень клона>`, коммит `…`»
+_REPORT_ROOT_RE = re.compile(r": `([^`]+)`, коммит `")
+
+
+def read_baseline(path: Path, roots: Optional[List[str]] = None) -> Optional[List[Tuple[str, str, str]]]:
     """Строки ✗ прошлого отчёта гейта (его же таблица «Статус | Критерий | Проверка |
-    Результат»); None — таблицы гейта в файле нет."""
+    Результат»); None — таблицы гейта в файле нет. roots — пути текущего прогона: вместе с
+    корнем из шапки отчёта в ключ не входят."""
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
     rows: List[Tuple[str, str, str]] = []
+    was = _REPORT_ROOT_RE.search(text)
+    roots = list(roots or []) + ([was.group(1)] if was else [])
     seen_head = False
     for ln in text.splitlines():
         s = ln.strip()
@@ -624,7 +644,7 @@ def read_baseline(path: Path) -> Optional[List[Tuple[str, str, str]]]:
                  for c in re.split(r"(?<!\\)\|", s.strip().strip("|"))]
         if len(cells) == 4 and cells[0].startswith("✗"):
             rows.append(_blocker_key(legacy_code(cells[1], cells[2], cells[3]), cells[2],
-                                     cells[3]))
+                                     without_roots(cells[3], roots)))
     return rows if seen_head else None
 
 
@@ -638,7 +658,7 @@ def baseline_delta(gate: "Gate", base: List[Tuple[str, str, str]]
     for m, c, k, t in gate.lines:
         if m != "✗":
             continue
-        key = _blocker_key(c, k, t)
+        key = _blocker_key(c, k, without_roots(t, gate.roots))
         if left.get(key):
             left[key] -= 1
         else:
@@ -772,6 +792,13 @@ def base_compare(cur: "Gate", base: "Gate", new_files: List[str],
                  task_files: List[str], kit_files: List[str]) -> dict:
     """{"new": [(критерий, проверка, результат, почему новый)], "old": K, "gone": L,
     "gone_rows": [(критерий, проверка, результат)]} — строки ✗ текущего прогона против базы."""
+    def key_of(g: "Gate", c: str, k: str, t: str) -> Tuple[str, str, str]:
+        return _blocker_key(c, k, without_roots(t, g.roots).replace("\\", "/"))
+
+    def elems_of(g: "Gate", i: int) -> Dict[str, str]:
+        # элемент без путей прогона → как показать
+        return {without_roots(e, g.roots): e for e in g.items[i][1]}
+
     names: Dict[str, List[str]] = {}
     for f in kit_files:
         names.setdefault(f.rsplit("/", 1)[-1], []).append(f)
@@ -785,7 +812,7 @@ def base_compare(cur: "Gate", base: "Gate", new_files: List[str],
         if i in base.items:
             grouped.setdefault((c, k, base.items[i][0]), []).append(i)
         else:
-            plain.setdefault(_blocker_key(c, k, t.replace("\\", "/")), []).append(i)
+            plain.setdefault(key_of(base, c, k, t), []).append(i)
     used: set = set()
     new: List[Tuple[str, str, str, str]] = []
     derived: List[int] = []
@@ -808,32 +835,33 @@ def base_compare(cur: "Gate", base: "Gate", new_files: List[str],
             # иначе «ушло» считало бы строку, которая есть и сейчас
             gk = (c, k, cur.items[i][0]) if i in cur.items else None
             for j in (grouped.get(gk, []) if gk else
-                      plain.get(_blocker_key(c, k, t.replace("\\", "/")), [])):
+                      plain.get(key_of(cur, c, k, t), [])):
                 if j not in used:
                     used.add(j)
                     if gk is None:
                         break
         elif i in cur.items:
-            label, elems, is_derived = cur.items[i]
+            label, _elems, is_derived = cur.items[i]
             if is_derived:
                 derived.append(i)
                 continue
             got: set = set()
             for j in grouped.get((c, k, label), []):
                 used.add(j)
-                got |= set(base.items[j][1])
-            fresh = [e for e in dict.fromkeys(elems) if e not in got]
+                got |= set(elems_of(base, j))
+            fresh = [e for x, e in elems_of(cur, i).items() if x not in got]
             if fresh:
                 why = f"новые элементы ({label}) ×{len(fresh)}: " + "; ".join(fresh)
         elif why is None:
-            key = _blocker_key(c, k, t.replace("\\", "/"))
+            key = key_of(cur, c, k, t)
             cands = [j for j in plain.get(key, []) if j not in used]
             if not cands:
                 why = "строки нет в базе"
             else:
                 j = cands[0]
                 used.add(j)
-                was = [_reason_key(r) for r in _causes(base.reasons.get(j, []))]
+                was = [_reason_key(without_roots(r, base.roots))
+                       for r in _causes(base.reasons.get(j, []))]
                 more_was = max([int(mm.group(1)) for r in base.reasons.get(j, [])
                                 for mm in [_MORE_RE.match(r)] if mm] or [0])
                 added = []
@@ -842,7 +870,7 @@ def base_compare(cur: "Gate", base: "Gate", new_files: List[str],
                     if mm:
                         if int(mm.group(1)) > more_was:
                             added.append(r)
-                    elif _reason_key(r) not in was:
+                    elif _reason_key(without_roots(r, cur.roots)) not in was:
                         added.append(r)
                 if added:
                     why = f"новые причины ×{len(added)}: " + "; ".join(added)
@@ -854,12 +882,12 @@ def base_compare(cur: "Gate", base: "Gate", new_files: List[str],
                 new_units.add(_unit_of(t))
     for i in derived:
         m, c, k, t = cur.lines[i]
-        label, elems, _d = cur.items[i]
+        label, _elems, _d = cur.items[i]
         got = set()
         for j in grouped.get((c, k, label), []):
             used.add(j)
-            got |= set(base.items[j][1])
-        rest = [e for e in dict.fromkeys(elems) if e not in got and e not in new_units]
+            got |= set(elems_of(base, j))
+        rest = [e for x, e in elems_of(cur, i).items() if x not in got and e not in new_units]
         if rest:
             new.append((c, k, " ".join(t.split()),
                         f"новые элементы ({label}) ×{len(rest)}: " + "; ".join(rest)))
@@ -2238,7 +2266,7 @@ def check_target_repo(gate: Gate, out: Optional[Path], in_place: bool = False) -
                      check="владельцы документации")
             _add_co_placeholders(gate, "CODEOWNERS", co_text)
         else:
-            gate.add("✗", "TECH-021", f"CODEOWNERS в {out} отсутствует или пуст — владелец "
+            gate.add("✗", "TECH-021", f"CODEOWNERS в {out.resolve()} отсутствует или пуст — владелец "
                      "документации не назначен (критерии платформы: обязательно до подключения)",
                      check="владельцы документации")
     else:
@@ -2455,6 +2483,7 @@ def run_gate(src_root: Path, docs_name: str = "docs", out: Optional[Path] = None
     else:
         tmp = tempfile.mkdtemp(prefix="transfer-gate-")
         staged = Path(tmp)
+    gate.roots = [str(x) for x in (src_root, src_root.resolve(), repo_root_for(docs), staged)]
     try:
         copied, skipped = stage_kit(docs, staged)
         # сборка лежит во временном каталоге: чей это комплект — по исходному месту
@@ -2566,7 +2595,7 @@ def run_gate(src_root: Path, docs_name: str = "docs", out: Optional[Path] = None
             elif "error" not in base_res:
                 base_res = {"error": "прогон базы не собрал строк гейта"}
         if baseline is not None:
-            base = read_baseline(baseline)
+            base = read_baseline(baseline, gate.roots)
             if base is None:
                 base_err = (f"✗ --baseline: в {baseline} нет таблицы гейта «Статус | Критерий | "
                             "Проверка | Результат» — дельта не посчитана")

@@ -345,3 +345,58 @@ def test_report_section_full_list(tmp_path):
     text = rep.read_text(encoding="utf-8")
     assert "## Сравнение с базой" in text and f"`{base[:8]}`" in text
     assert "| Критерий | Проверка | Результат | Почему новый |" in text
+
+
+# ------------------------------------------------------------------ путь прогона — не признак блокера
+
+def _docs_without_codeowners(tmp_path):
+    from test_transfer_gate import make_docs_repo
+    return git_commit(make_docs_repo(tmp_path, codeowners=False))
+
+
+def test_run_path_in_text_is_not_a_new_blocker(tmp_path, monkeypatch):
+    # «CODEOWNERS в <путь клона> отсутствует»: у временной копии базы путь другой, блокер тот же
+    repo = _docs_without_codeowners(tmp_path)
+    lines, ready, data = tg.run_gate(repo, no_validator=True, base="HEAD")
+    assert not ready and any(ln.startswith(f"✗ [TECH-021] CODEOWNERS в {repo}") for ln in lines), lines
+    assert data["base"]["new"] == [] and data["base"]["gone"] == 0, data["base"]
+    # ключ --src относительный
+    monkeypatch.chdir(repo)
+    _l, _r, data = tg.run_gate(Path("."), no_validator=True, base="HEAD")
+    assert data["base"]["new"] == [] and data["base"]["gone"] == 0, data["base"]
+
+
+def test_baseline_of_another_clone_is_comparable(tmp_path):
+    import shutil
+    repo = _docs_without_codeowners(tmp_path / "a")
+    report = tmp_path / "r1.md"
+    subprocess.run([sys.executable, str(Path(tg.__file__)), "--src", str(repo), "--docs", ".", "--no-validator",
+                    "--report", str(report)], capture_output=True)
+    assert "CODEOWNERS в" in report.read_text(encoding="utf-8")
+    other = tmp_path / "b" / "docs-y"
+    shutil.copytree(repo, other)
+    for src in (repo, other):
+        _l, _r, data = tg.run_gate(src, no_validator=True, baseline=report)
+        assert data["new_blockers"] == 0, data
+
+
+def test_blocker_gone_and_new_are_still_seen(tmp_path):
+    """Несрабатывание: блокер появился или ушёл — путь в его тексте этого не скрывает."""
+    repo = _docs_without_codeowners(tmp_path)
+    _w(repo / "CODEOWNERS", "* @team-x\n")
+    _commit_all(repo)
+    _l, _r, data = tg.run_gate(repo, no_validator=True, base="HEAD~1")
+    assert data["base"]["gone"] == 1 and data["base"]["new"] == [], data["base"]
+    (repo / "CODEOWNERS").unlink()
+    _l, _r, data = tg.run_gate(repo, no_validator=True, base="HEAD")
+    assert [n["criterion"] for n in data["base"]["new"]] == ["TECH-021"], data["base"]
+
+
+def test_without_roots_keeps_the_rest_of_the_path():
+    r = ["C:\\tmp\\docs-x" if sys.platform == "win32" else "/tmp/docs-x"]
+    sep = "\\" if sys.platform == "win32" else "/"
+    assert tg.without_roots(f"нет {r[0]}{sep}srs{sep}a.md", r) == f"нет <корень>{sep}srs{sep}a.md"
+    assert tg.without_roots(f"нет {r[0].replace(sep, '/')}/a.md", r) == "нет <корень>/a.md"
+    for other in (f"{r[0]}2{sep}a.md", f"{r[0]}-old{sep}a.md", f"srs{sep}docs-x{sep}a.md"):
+        assert tg.without_roots(other, r) == other
+    assert tg.without_roots("в . нет", ["."]) == "в . нет"
