@@ -351,6 +351,44 @@ def _split_row(ln: str) -> List[str]:
     return table_cells(ln)
 
 
+# Название ID, заданного строкой таблицы (18.12.2026). Обычно это вторая ячейка. У таблицы групп
+# контролей по шаблону controls.md колонки «ID | Контур | Точка применения/Привязка | Где
+# используется»: названия нет, вторая ячейка — контур «BE»/«FE». Такая таблица узнаётся по именам
+# колонок шаблона, название выводится из привязки.
+GROUP_NAME = "Группа контролей"
+GROUP_CONTOURS = ("FE", "BE")      # значения колонки «Контур» по шаблону
+# ссылка со скобками в тексте («[FUN-CL-09 [КК_СК] Клиент: …](…)») — один уровень вложенности:
+# _MD_LINK_TEXT_RE её не снимает, и путь «(../function/….md)» остался бы в названии — битая ссылка
+# в матрице и ложный «файл» строки реестра для link_debts
+_MD_LINK_NESTED_RE = re.compile(r"\[((?:[^\[\]]|\[[^\[\]]*\])*)\]\([^)]*\)")
+
+
+def _head_name(cell: str) -> str:
+    return re.sub(r"\s+", " ", cell.replace("*", "")).strip().lower()
+
+
+def _cell_text(cell: str) -> str:
+    # ссылки — текстом; «\|» ячейки — символ «|»: при записи _esc экранирует его заново
+    return _MD_LINK_NESTED_RE.sub(r"\1", cell).replace("\\|", "|").strip()
+
+
+def row_name(cells: List[str], head: List[str]) -> Tuple[str, Optional[str]]:
+    """(название, контур) ID строки таблицы. Контур — текст ячейки «Контур», только у таблицы групп
+    контролей (может быть пустым); у прочих таблиц — None. Колонку «Название»/«Наименование»,
+    добавленную командой в таблицу групп, прибор берёт как есть; пустая — вывод из привязки."""
+    h = [_head_name(c) for c in head] if len(head) == len(cells) else []
+    if "контур" in h:
+        bind = [n for n, c in enumerate(h) if c.startswith("точка применения") or "привязка" in c]
+        if bind:
+            contour = cells[h.index("контур")].strip()
+            own = [n for n, c in enumerate(h) if c in ("название", "наименование")]
+            if own and _cell_text(cells[own[0]]).strip("—- "):
+                return _cell_text(cells[own[0]]), contour
+            b = _cell_text(cells[bind[0]])
+            return (f"{GROUP_NAME}: {b}" if b.strip("—- ") else GROUP_NAME), contour
+    return (cells[1] if len(cells) > 1 else ""), None
+
+
 def parse_matrix(text: str) -> List[Section]:
     lines = text.split("\n")
     heads = [(i, ln[3:].strip()) for i, ln in enumerate(lines) if ln.startswith("## ")]
@@ -480,6 +518,7 @@ class Kit:
         self.defs: Dict[str, Tuple[str, str]] = {}         # ID заголовка/таблицы → (rel, имя)
         self.defs_in: Dict[Path, Set[str]] = {}            # файл → определённые в нём ID
         self.table_defs: Set[str] = set()                  # ID, заданные строкой таблицы
+        self.contour: Dict[str, str] = {}                  # ID группы контролей → ячейка «Контур»
         self.h1: Dict[str, str] = {}                       # id документа → H1 без ID
         self.title_of: Dict[str, str] = {}                 # id документа → title
         self.id_of_file: Dict[Path, str] = {}
@@ -542,9 +581,16 @@ class Kit:
             here: Set[str] = set()
             local_doc = str(fm.get("type", "")).strip("'\"") == "screen-form"
             t_lines = t.splitlines()
+            head: List[str] = []      # шапка текущей таблицы — первая строка подряд идущих «|»
+            in_table = False
             for ln, in_code in zip(t_lines, code_line_flags(t_lines)):
                 if in_code:
+                    in_table = False
                     continue
+                is_row = ln.lstrip().startswith("|")
+                if is_row and not in_table:
+                    head = _split_row(ln)
+                in_table = is_row
                 hid, name = "", ""
                 if ln.startswith("#"):
                     m = HEAD_ID_RE.match(ln)
@@ -566,7 +612,9 @@ class Kit:
                     if m and m.group(1) not in self.fm:
                         hid = m.group(1)
                         cells = _split_row(ln)
-                        name = cells[1] if len(cells) > 1 else ""
+                        name, contour = row_name(cells, head)
+                        if contour is not None and not local_doc:
+                            self.contour.setdefault(hid, contour)
                         if not local_doc and id_prefix(hid) not in LOCAL_PREFIXES:
                             self.table_defs.add(hid)
                 if not hid or id_prefix(hid) in LOCAL_PREFIXES or hid == fid or local_doc:
@@ -1158,6 +1206,16 @@ class OldRows:
         return [text[k] for k in order], gone
 
 
+def _contour_name(name: str, i: str, kit: "Kit") -> bool:
+    """Название группы контролей в реестре — контур, а не название: равно непустой ячейке «Контур»
+    её строки или значению шаблона FE/BE (контур сменили после записи реестра). Человек такого
+    названия не пишет; оставленное, оно не ушло бы и после исправления контура."""
+    if i not in kit.contour:
+        return False
+    n = name.strip()
+    return bool(n) and (n == kit.contour[i] or n in GROUP_CONTOURS)
+
+
 def build_registry(sec: Section, lines: List[str], kit: Kit) -> Tuple[List[str], List[str]]:
     """(таблица, снятые строки)."""
     derived = kit.derived_registry()
@@ -1187,14 +1245,16 @@ def build_registry(sec: Section, lines: List[str], kit: Kit) -> Tuple[List[str],
         fl = f"`{rel}`"
         if o and len(o) == ncols:
             # существующее название остаётся, если это title или H1 документа;
-            # у внутреннего ID (заголовок, строка таблицы) — всегда
-            if i in kit.defs or _same_name(o[1], name) or _same_name(o[1], kit.h1.get(i, "")):
+            # у внутреннего ID (заголовок, строка таблицы) — всегда, кроме названия группы контролей,
+            # которое записала прежняя версия прибора из второй ячейки (_contour_name)
+            if not _contour_name(o[1], i, kit) and (i in kit.defs or _same_name(o[1], name)
+                                     or _same_name(o[1], kit.h1.get(i, ""))):
                 if o[1] != nm and i not in kit.defs:
                     kept_by_tag.add(i)
                 nm = o[1]
             if _file_cell(o[2]) == rel:
                 fl = o[2]
-        elif i in kit.table_defs and i in old_name:
+        elif i in kit.table_defs and i in old_name and not _contour_name(old_name[i], i, kit):
             nm = old_name[i]
         cells[i] = [i, nm, fl] + ([o[3] if o and len(o) == ncols else "—"] if ext else [])
     # допуск без тега — пока название уникально: «[КК_ВК] Текст Согласия №1» и
