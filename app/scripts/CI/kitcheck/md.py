@@ -498,15 +498,18 @@ def _kit_md(docs: Path):
 # ссылка markdown → её текст; в тексте допустим один уровень скобок: «[ENT-023 [КК_ЛК] Лимит](…)»
 LINK_TEXT_RE = re.compile(r"\[((?:[^\[\]]|\[[^\[\]]*\])*)\]\([^)]*\)")
 _CODE_SPAN_RE = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
+# тег начинается с латинской буквы или «/» (<br>, </b>, <a id="x">, <AS>); «!» — комментарий HTML
+_TAG_RE = re.compile(r"<[A-Za-z/!][^>]*>")
 
 
 def _drop_tags(text: str) -> str:
-    """Текст без HTML-тегов; в обратных кавычках «<name>» — не тег, остаётся."""
+    """Текст без HTML-тегов. Не теги и остаются: «<name>» в обратных кавычках и «<Роль>» — кириллица
+    в угловых скобках."""
     out, pos = [], 0
     for m in _CODE_SPAN_RE.finditer(text):
-        out += [re.sub(r"<[^>]+>", "", text[pos:m.start()]), m.group(2)]
+        out += [_TAG_RE.sub("", text[pos:m.start()]), m.group(2)]
         pos = m.end()
-    return "".join(out) + re.sub(r"<[^>]+>", "", text[pos:])
+    return "".join(out) + _TAG_RE.sub("", text[pos:])
 
 
 def gitlab_slug(heading: str) -> str:
@@ -514,7 +517,7 @@ def gitlab_slug(heading: str) -> str:
     разметки ссылок и HTML, всё, кроме букв, цифр, «_», «-» и пробела,
     удаляется, пробел → «-». Повторные дефисы остаются: «API ↔ SRS» → «api--srs» (наблюдение
     на gitlab.gboteam.ru 19.12.2026; до этого прибор их схлопывал). Там же прочитано: от ссылки
-    остаётся весь текст вместе со скобками, «<…>» в обратных кавычках — тоже текст."""
+    остаётся весь текст вместе со скобками; «<…>» в обратных кавычках и «<Роль>» — тоже текст."""
     t = _drop_tags(LINK_TEXT_RE.sub(r"\1", heading.strip())).lower()
     return re.sub(r"[^\w\- ]", "", t).replace(" ", "-")
 
