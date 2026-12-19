@@ -28,8 +28,37 @@ RULES = "srs/business-rules.md"
      "5-связи-вызовы-контрактов-call-ext--call-int--процессы"),
     ("3.1. REST — клиентский контур", "31-rest--клиентский-контур"),
     ("Шаблон: docs/README.md (вход в комплект сервиса)", "шаблон-docsreadmemd-вход-в-комплект-сервиса"),
-    ("README каталога (INTC-000)", "readme-каталога-intc-000")])
+    ("README каталога (INTC-000)", "readme-каталога-intc-000"),
+    # ссылка, в тексте которой есть скобки: остаётся весь текст, путь файла в якорь не входит
+    ("Сущность [ENT-023 [КК_ЛК] Лимит по карте](../data-model/ent-023-card-limit.md)",
+     "сущность-ent-023-кк_лк-лимит-по-карте"),
+    ("Сущность [ENT-019 [КК_ЛК] Заявка на управление лимитами по карте]"
+     "(../data-model/ent-019-limit-management-request.md)",
+     "сущность-ent-019-кк_лк-заявка-на-управление-лимитами-по-карте"),
+    # «<…>» в обратных кавычках — текст
+    ("Каркас `_meta/skills/<name>.md`", "каркас-_metaskillsnamemd"),
+    ("Шаблон `.cursor/commands/<name>.md`", "шаблон-cursorcommandsnamemd"),
+    ("Шаблон `.claude/skills/<name>/SKILL.md`", "шаблон-claudeskillsnameskillmd")])
 def test_anchor_is_the_one_gitlab_builds(heading, anchor):
+    assert gitlab_slug(heading) == anchor
+
+
+def test_tag_in_code_is_text_and_tag_outside_is_not():
+    assert gitlab_slug("Поле `<b>` и <b>текст</b>") == "поле-b-и-текст"
+
+
+def test_escaped_brackets_in_the_link_text():
+    assert gitlab_slug("[CALL-INT-010 \\[КК_БК\\] Клиент](x.md)") == "call-int-010-кк_бк-клиент"
+
+
+@pytest.mark.parametrize("heading, anchor", [
+    ("B-2. «Удалить<br>(Корзина)»", "b-2-удалитькорзина"),                  # HTML-тег вне кода
+    ('<a id="fld-1"></a>FLD-1. «Все (n)»', "fld-1-все-n"),
+    ("Удаление <Роль>", "удаление-"),                                       # вне кода — как прежде
+    ("[FUN-CL-01](fun-cl-01.md) и [`а`](b.md)", "fun-cl-01-и-а"),
+    ("[ЭП] Подпись [FUN-CL-01](fun-cl-01.md)", "эп-подпись-fun-cl-01"),
+    ("Подпись `код без пары <br>", "подпись-код-без-пары-")])
+def test_other_headings_are_read_as_before(heading, anchor):
     assert gitlab_slug(heading) == anchor
 
 

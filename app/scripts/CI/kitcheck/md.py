@@ -495,13 +495,27 @@ def _kit_md(docs: Path):
             if not is_task_file(p, docs) and not in_dot_dir(p, docs)
             and not in_sources_dir(p, docs) and not in_human_dir(p, docs)]
 
+# ссылка markdown → её текст; в тексте допустим один уровень скобок: «[ENT-023 [КК_ЛК] Лимит](…)»
+LINK_TEXT_RE = re.compile(r"\[((?:[^\[\]]|\[[^\[\]]*\])*)\]\([^)]*\)")
+_CODE_SPAN_RE = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
+
+
+def _drop_tags(text: str) -> str:
+    """Текст без HTML-тегов; в обратных кавычках «<name>» — не тег, остаётся."""
+    out, pos = [], 0
+    for m in _CODE_SPAN_RE.finditer(text):
+        out += [re.sub(r"<[^>]+>", "", text[pos:m.start()]), m.group(2)]
+        pos = m.end()
+    return "".join(out) + re.sub(r"<[^>]+>", "", text[pos:])
+
+
 def gitlab_slug(heading: str) -> str:
     """Якорь заголовка, как его строит GitLab: нижний регистр, без
     разметки ссылок и HTML, всё, кроме букв, цифр, «_», «-» и пробела,
     удаляется, пробел → «-». Повторные дефисы остаются: «API ↔ SRS» → «api--srs» (наблюдение
-    на gitlab.gboteam.ru 19.12.2026; до этого прибор их схлопывал)."""
-    t = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", heading.strip())
-    t = re.sub(r"<[^>]+>", "", t).lower()
+    на gitlab.gboteam.ru 19.12.2026; до этого прибор их схлопывал). Там же прочитано: от ссылки
+    остаётся весь текст вместе со скобками, «<…>» в обратных кавычках — тоже текст."""
+    t = _drop_tags(LINK_TEXT_RE.sub(r"\1", heading.strip())).lower()
     return re.sub(r"[^\w\- ]", "", t).replace(" ", "-")
 
 
