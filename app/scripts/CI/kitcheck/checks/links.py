@@ -13,6 +13,7 @@ import re
 try:
     from kitcheck.md import _MD_LINK_RE
     from kitcheck.md import _anchors_of
+    from kitcheck.md import collapsed_anchor
     from kitcheck import fs as _fs
     from kitcheck.md import _kit_md
     from kitcheck.md import blank_code
@@ -24,6 +25,7 @@ try:
 except ImportError:  # импорт пакетом app.scripts.CI (тесты)
     from ..md import _MD_LINK_RE  # type: ignore
     from ..md import _anchors_of  # type: ignore
+    from ..md import collapsed_anchor  # type: ignore
     from .. import fs as _fs  # type: ignore
     from ..md import _kit_md  # type: ignore
     from ..md import blank_code  # type: ignore
@@ -293,8 +295,12 @@ def check_link_anchors_and_ids(docs: Path) -> List[str]:
             except OSError:
                 continue
             if anchor and tgt.suffix.lower() == ".md" and tgt.is_file():
-                if anchor.lower() not in _anchors_of(tgt, cache):
-                    bad_anchor.append((md.relative_to(docs).as_posix(), raw_t))
+                known = _anchors_of(tgt, cache)
+                if anchor.lower() not in known:
+                    # прежняя форма якоря: заголовок известен — называется верный якорь
+                    right = sorted(a for a in known if collapsed_anchor(a) == anchor.lower())
+                    bad_anchor.append((md.relative_to(docs).as_posix(), raw_t + (
+                        " — верный якорь: " + " или ".join("#" + a for a in right) if right else "")))
             if src_nav:
                 continue
             low = path_part.lower()
@@ -321,8 +327,9 @@ def check_link_anchors_and_ids(docs: Path) -> List[str]:
     out: List[str] = []
     if bad_anchor:
         out.append(f"⚠ якоря ссылок: {len(bad_anchor)} не совпадают с заголовками цели "
-                   "(якорь строится как в GitLab: нижний регистр, без знаков, повторные "
-                   "дефисы схлопываются; якорь в стиле GitHub с «--» в GitLab не работает):")
+                   "(якорь строится как в GitLab: нижний регистр, без знаков, пробел — дефис, "
+                   "повторные дефисы остаются: «API ↔ SRS» → «#api--srs»; якорь со схлопнутыми "
+                   "дефисами в GitLab не работает):")
         out.extend(f"   {rel} → {t}" for rel, t in bad_anchor[:15])
         if len(bad_anchor) > 15:
             out.append(f"   … ещё {len(bad_anchor) - 15}")

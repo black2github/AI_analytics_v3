@@ -12,17 +12,34 @@ def w(p: Path, text: str) -> None:
 
 
 def test_gitlab_slug():
-    assert selfcheck.gitlab_slug("EV-3. Ввод ФИО / 4 цифр") == "ev-3-ввод-фио-4-цифр"
+    assert selfcheck.gitlab_slug("EV-3. Ввод ФИО / 4 цифр") == "ev-3-ввод-фио--4-цифр"
     assert selfcheck.gitlab_slug("B-1. «Фильтры» (XS)") == "b-1-фильтры-xs"
+    # знак между пробелами удаляется, оба пробела становятся дефисами (19.12.2026)
+    assert selfcheck.gitlab_slug("Покрытие: API ↔ SRS") == "покрытие-api--srs"
+    assert selfcheck.gitlab_slug("Покрытие: функции → артефакты") == "покрытие-функции--артефакты"
+    assert selfcheck.gitlab_slug("ТР-01 — Маршрут заявки") == "тр-01--маршрут-заявки"
+    assert selfcheck.gitlab_slug("Бизнес-правила") == "бизнес-правила"
 
 
 def test_bad_anchor_warned_good_anchor_and_duplicate_heading_ok(tmp_path):
     docs = tmp_path / "docs"
     w(docs / "srs/scr.md", "# Э\n\n### EV-3. Ввод ФИО / 4 цифр\n\n### Итог\n\n### Итог\n\n"
-      "[EV-3](#ev-3-ввод-фио-4-цифр) [итог-2](#итог-1) [плохо](#ev-3-ввод-фио--4-цифр)\n")
+      "[EV-3](#ev-3-ввод-фио--4-цифр) [итог-2](#итог-1) [плохо](#ev-3-ввод-фио-4-цифр)\n")
     rep = selfcheck.check_link_anchors_and_ids(docs)
     assert rep and rep[0].startswith("⚠ якоря ссылок: 1 не совпадают"), rep
-    assert any("#ev-3-ввод-фио--4-цифр" in r for r in rep), rep
+    assert "   srs/scr.md → #ev-3-ввод-фио-4-цифр — верный якорь: #ev-3-ввод-фио--4-цифр" in rep, rep
+
+
+def test_collapsed_anchor_is_answered_with_the_right_one(tmp_path):
+    docs = tmp_path / "docs"
+    w(docs / "srs/a.md", "# А\n\n## Итог — сумма\n\n## Итог — сумма\n\n## Итог: сумма\n\n## План — срок\n\n## План - срок\n")
+    w(docs / "srs/b.md", "# Б\n\n[верно](a.md#итог--сумма) [повтор верно](a.md#итог--сумма-1) [есть такой](a.md#итог-сумма) "
+      "[повтор](a.md#итог-сумма-1) [план](a.md#план-срок) [нет](a.md#нет-такого)\n")
+    rep = [r for r in selfcheck.check_link_anchors_and_ids(docs) if r.startswith("   ")]
+    assert rep == [
+        "   srs/b.md → a.md#итог-сумма-1 — верный якорь: #итог--сумма-1",
+        "   srs/b.md → a.md#план-срок — верный якорь: #план---срок или #план--срок",
+        "   srs/b.md → a.md#нет-такого"], rep
 
 
 def test_card_mention_without_id_warned_navigation_not(tmp_path):

@@ -56,7 +56,7 @@ from urllib.parse import quote, unquote
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # каталог утилит прибора
 import platform_yo as pyo  # noqa: E402
 import transfer_gate as tg  # noqa: E402
-from kitcheck.md import _MD_LINK_RE, code_line_flags, gitlab_slug  # noqa: E402
+from kitcheck.md import _MD_LINK_RE, code_line_flags, collapsed_anchor, gitlab_slug  # noqa: E402
 
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 
@@ -136,7 +136,14 @@ def heading_anchors(text: str) -> List[Tuple[int, str]]:
 def anchor_changes(before: str, after: str) -> Dict[str, str]:
     """Старый якорь → новый для заголовков, чей якорь изменился правкой (по порядку)."""
     a, b = heading_anchors(before), heading_anchors(after)
-    return {x[1]: y[1] for x, y in zip(a, b) if x[1] != y[1]}
+    out = {x[1]: y[1] for x, y in zip(a, b) if x[1] != y[1]}
+    # ссылка в прежней форме якоря (повторные дефисы схлопнуты) получает верный якорь, если такой
+    # формы нет среди якорей файла
+    known = {x[1] for x in a}
+    for old, new in list(out.items()):
+        if collapsed_anchor(old) not in known:
+            out.setdefault(collapsed_anchor(old), new)
+    return out
 
 
 def rewrite_anchor_links(text: str, here: str, changes: Dict[str, Dict[str, str]]) -> Tuple[str, int]:

@@ -58,14 +58,14 @@ except ImportError:  # импорт пакетом app.scripts.CI (тесты)
 try:
     from kitcheck.md import (  # noqa: E402,F401 — примитивы markdown (этап 1б); имена
         _MD_LINK_RE, _PID_RE, _anchors_of, _kit_md,  # сохраняются в selfcheck для
-        gitlab_slug, in_dot_dir, in_sources_dir, is_task_file, set_source_dirs,  # утилит и тестов, которые зовут их
+        collapsed_anchor, gitlab_slug, in_dot_dir, in_sources_dir, is_task_file, set_source_dirs,  # утилит и тестов, которые зовут их
         in_human_dir, HUMAN_DIRS, BUILD_STUBS,
         page_ids, read_frontmatter, table_cells, is_fence, FENCE_BOTH,  # как selfcheck.*
         FENCE_BACKTICK, frontmatter_end, frontmatter_split)
 except ImportError:  # импорт пакетом app.scripts.CI (тесты)
     from .kitcheck.md import (  # type: ignore  # noqa: E402,F401
         _MD_LINK_RE, _PID_RE, _anchors_of, _kit_md,
-        gitlab_slug, in_dot_dir, in_sources_dir, is_task_file, set_source_dirs,
+        collapsed_anchor, gitlab_slug, in_dot_dir, in_sources_dir, is_task_file, set_source_dirs,
         in_human_dir, HUMAN_DIRS, BUILD_STUBS,
         page_ids, read_frontmatter, table_cells, is_fence, FENCE_BOTH,
         FENCE_BACKTICK, frontmatter_end, frontmatter_split)

@@ -637,6 +637,10 @@ class Kit:
                     continue
                 here.add(hid)
                 self.defs.setdefault(hid, (rel, name.strip(" .")))
+            # ссылка с прежней формой якоря (повторные дефисы схлопнуты) связи не теряет: о самом
+            # якоре предупреждает selfcheck
+            for a in list(amap):
+                amap.setdefault(scx.collapsed_anchor(a), amap[a])
             self.anchor_id[p.resolve()] = amap
             self.defs_in[p.resolve()] = here
             # страница → документ; ID, определённые в файле, — только когда файл —
@@ -1470,6 +1474,7 @@ def section_links(docs: Path, matrix: Path, sec: Section, text: str) -> List[str
     body = text.split("\n")[sec.start:sec.end]
     slugs = {scx.gitlab_slug(ln.lstrip("#").strip()) for ln, code in zip(body, code_line_flags(body))
              if ln.startswith("#") and not code}
+    slugs |= {scx.collapsed_anchor(a) for a in slugs}     # ссылка в прежней форме якоря — тоже сюда
     target = matrix.resolve()
     out: List[str] = []
     for p in sorted(scx._kit_md(docs)):
